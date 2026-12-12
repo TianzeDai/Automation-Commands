@@ -28,6 +28,23 @@ struct CourseImportView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
+                if !model.courseImportMessage.isEmpty {
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(model.courseImportMessage.hasPrefix("失败") ? Color.orange : Color.secondary)
+                        Text(model.courseImportMessage)
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(Color.primary.opacity(0.05))
+                    )
+                }
                 GlassEffectContainer(spacing: 14) {
                     CardReorderArea(ids: order,
                                     axis: model.layoutMode == .grid ? .grid : .list,

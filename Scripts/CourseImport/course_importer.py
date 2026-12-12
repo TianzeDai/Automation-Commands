@@ -30,6 +30,7 @@ DEEPSEEK_URL = "https://api.deepseek.com/chat/completions"
 # 发送给模型的网页内容上限，避免超出上下文。
 MAX_TABLE_CHARS = 22000
 MAX_TEXT_CHARS = 10000
+MAX_API_CHARS = 40000
 # 课表页面由用户在设置里填写，代码里不预置任何学校的网址。
 TT_URL = os.environ.get("AL_COURSE_URL", "").strip()
 # 登录窗口的 Cookie 会话。应用不再保存账号和密码。
@@ -591,8 +592,11 @@ AI_SYSTEM_PROMPT = '''你是严谨的大学课表解析器。只依据用户提�
 - start_time/end_time：24 小时制 HH:MM；只有页面没有节次时才用。
 - weeks：[[起周, 止周, "单"|"双"|""]]；页面只写总周数、没写起止时不要编造。
 - 同一门课同一天连续节次可以合并；不同教师、地点分开。
-- name 只填课程名，不要带周次、节次、地点或教师。
-- 如果页面只显示某一周的课表（表头是日期或“本周”），weeks 填 [[current_week,current_week,""]]；表头是日期时按 week_start 换算教学周。
+- name 只填课程名，不要带周次、节次、地点或教师；课程名前如果有“本/研”类型标签要忽略。
+- 课程单元格里形如“（3-4节）5-7周,8-11周,13-17周”的文字，是节次和明确周次，必须原样填进 periods 和 weeks；不要因为页面显示“第15周/本周”就把 weeks 改成 15。
+- 只有单元格和页面都没有逐课周次、且页面明确是单周视图时，才用 [[current_week,current_week,""]]；学期总课表没有周次时用 [[1,学期总周数,""]]。
+- 如果页面同时有“周课表/学期课表”，优先使用“学期课表”的数据；看到“（1-2节）6-11周”这种单元格时按它填。
+- 如果提供了接口返回的 JSON，优先使用它；常见字段：kcmc=课程名、jsxm=教师、jsmc/地点、xqj=星期、zc=周次、sjd=节次（如 1-2）、nyr=日期。一条记录通常是一次课，请按课程合并周次。
 - 如果页面给了作息时间表（第 1 节 08:00-08:45），把每一节填进 period_times；不同学校节次时间不同，这比默认时间更可靠。
 - week_start：第 1 周周一的日期 YYYY-MM-DD，只有页面能确定时才填；不确定填 null。
 - current_week：页面显示的当前教学周，没有就填 null。
@@ -776,8 +780,10 @@ def normalize_weeks(value):
             if n > 0:
                 out.append((n, n, ""))
         else:
-            text = str(item or "")
+            text = str(item or "").strip()
             parsed = parse_weeks(text)
+            if not parsed and text.isdigit():
+                parsed = [(int(text), int(text), "")]
             if not parsed:
                 for m in re.finditer(r'(\d{1,2})\s*[-~至到]\s*(\d{1,2})', text):
                     a, b = int(m.group(1)), int(m.group(2))
@@ -883,6 +889,70 @@ def normalize_ai_payload(payload, now=None):
             "skipped": skipped, "notes": str(payload.get("notes") or "").strip()}
 
 
+def parse_structured_api(api_entries, now=None):
+    """Try the common 教务 API shape: kcmc/xqj/zc/sjd/jsmc/jsxm/nyr.
+
+    The app replays date-range APIs with a wider range, so this often yields
+    the whole semester as one record per class occurrence. Parsing it directly
+    is exact and avoids asking the model to merge week numbers.
+    """
+    import collections
+    now = now or dt.datetime.now()
+    for entry in api_entries or []:
+        text = entry.get("text") if isinstance(entry, dict) else entry
+        try:
+            obj = json.loads(text) if isinstance(text, str) else text
+        except Exception:
+            continue
+        rows = obj.get("data") if isinstance(obj, dict) else obj
+        if not isinstance(rows, list) or len(rows) < 3:
+            continue
+        grouped = {}
+        week_starts = []
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            if not all(k in row for k in ("kcmc", "xqj", "zc", "sjd")):
+                continue
+            name = str(row.get("kcmc") or "").strip()
+            weekday = normalize_weekday(row.get("xqj"))
+            periods = normalize_periods(row.get("sjd"))
+            weeks = normalize_weeks(row.get("zc"))
+            if not name or not (1 <= weekday <= 7) or not periods or not weeks:
+                continue
+            teacher = str(row.get("jsxm") or "").strip()
+            location = str(row.get("jsmc") or row.get("cdmc") or "").strip()
+            key = (name, teacher, location, weekday, tuple(periods))
+            bucket = grouped.setdefault(key, set())
+            for a, b, _parity in weeks:
+                for week in range(a, b + 1):
+                    bucket.add(week)
+            day = parse_date_value(row.get("nyr") or row.get("rq"))
+            if day:
+                first_week = weeks[0][0]
+                week_starts.append(day - dt.timedelta(days=(first_week - 1) * 7 + (weekday - 1)))
+        if not grouped:
+            continue
+        courses = []
+        for (name, teacher, location, weekday, periods), weeks in grouped.items():
+            courses.append({
+                "name": name, "teacher": teacher, "location": location,
+                "weekday": weekday, "periods": list(periods),
+                "start_time": None, "end_time": None,
+                "weeks": [(w, w, "") for w in sorted(weeks)],
+                "raw": {"source": "api"},
+            })
+        week_start = None
+        if week_starts:
+            week_start = collections.Counter(week_starts).most_common(1)[0][0]
+            if week_start.weekday() != 0:
+                week_start -= dt.timedelta(days=week_start.weekday())
+        return {"week_start": week_start, "courses": courses, "exams": [],
+                "period_times": {}, "skipped": 0,
+                "notes": "由页面课程接口直接解析"}
+    return None
+
+
 def extract_timetable_with_ai(page, want_exams=True, now=None):
     key = read_deepseek_key()
     if not key:
@@ -890,19 +960,37 @@ def extract_timetable_with_ai(page, want_exams=True, now=None):
     tables = page.get("tables") or ""
     if isinstance(tables, list):
         tables = "\n\n".join(str(x) for x in tables if x)
+    items = page.get("items") or []
+    if isinstance(items, list):
+        items = "\n".join(str(x) for x in items if x)
+    api = page.get("api") or []
+    if isinstance(api, list):
+        chunks = []
+        for entry in api:
+            if isinstance(entry, dict):
+                chunks.append(str(entry.get("text") or ""))
+            else:
+                chunks.append(str(entry))
+        api = "\n\n".join(chunks)
     text = str(page.get("text") or "")
+    items = items[:MAX_TABLE_CHARS]
     tables = tables[:MAX_TABLE_CHARS]
     text = text[:MAX_TEXT_CHARS]
+    api = api[:MAX_API_CHARS]
     prompt = (
         "请从这个网页中提取课程表%s。\n"
         "页面 URL：%s\n最终 URL：%s\n标题：%s\n\n"
-        "【网页表格，优先依据】\n%s\n\n【网页可见文字】\n%s\n"
+        "【接口返回的课程 JSON，最可靠，优先依据】\n%s\n\n"
+        "【课程单元格，其次】\n%s\n\n"
+        "【网页表格】\n%s\n\n【网页可见文字】\n%s\n"
     ) % (
         "和考试安排" if want_exams else "",
         str(page.get("url") or ""),
         str(page.get("final_url") or page.get("url") or ""),
         str(page.get("title") or ""),
-        tables or "（没有 table 元素，请主要依据可见文字）",
+        api or "（没有捕获到课程接口）",
+        items or "（没有单独的课程卡片）",
+        tables or "（没有 table 元素）",
         text,
     )
     raw = call_deepseek(key, prompt)
@@ -919,7 +1007,12 @@ def extract_timetable_with_ai(page, want_exams=True, now=None):
 def run_ai_page_import(args, now, progress, result):
     page = load_page_json(args.page_json)
     progress("fetch")
-    ai = extract_timetable_with_ai(page, want_exams=not args.no_exam, now=now)
+    source_note = "AI 网页识别"
+    ai = parse_structured_api(page.get("api") or [], now)
+    if ai:
+        source_note = "AI 网页识别 · 课程接口"
+    else:
+        ai = extract_timetable_with_ai(page, want_exams=not args.no_exam, now=now)
     year_label, marker, default_start, default_xnm, default_xqm = semester(now)
     xnm = args.xnm or default_xnm
     xqm = args.xqm or default_xqm
@@ -961,7 +1054,7 @@ def run_ai_page_import(args, now, progress, result):
         result["exams"] = elist
         log(f"AI 考试：新增 {ea}，更新 {eu}")
     result["ok"] = True
-    result["message"] = "处理完成（AI 网页识别）"
+    result["message"] = "处理完成（%s）" % source_note
 
 
 def main():

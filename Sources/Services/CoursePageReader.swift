@@ -31,6 +31,7 @@ final class CoursePageReader: NSObject, WKNavigationDelegate {
     private var retryTimer: Timer?
     private var startedAt = Date()
     private var attempts = 0
+    private var didReplay = false
     private var finished = false
     private let timeout: TimeInterval = 45
 
@@ -116,6 +117,14 @@ final class CoursePageReader: NSObject, WKNavigationDelegate {
             finish(.failure(ReaderError.timedOut))
             return
         }
+        if !didReplay {
+            // 很多教务页面用 ksrq/jsrq 之类日期参数只请求“本周”。
+            // 在页面上下文里把日期范围放宽后重放一次，拿到整学期数据。
+            didReplay = true
+            web.evaluateJavaScript(Self.replayScript) { _, _ in }
+            scheduleExtract(after: 3.0)
+            return
+        }
         web.evaluateJavaScript(Self.pageScript) { [weak self] result, error in
             guard let self, !self.finished else { return }
             if error != nil {
@@ -156,6 +165,37 @@ final class CoursePageReader: NSObject, WKNavigationDelegate {
         DispatchQueue.main.async { callback?(result) }
     }
 
+    /// 把页面已经请求过的日期范围接口放宽到前后半年重放一次。
+    private static let replayScript = """
+    (() => {
+      try {
+        window.__alWide = window.__alWide || [];
+        const fmt = (d) => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+        const now = new Date();
+        const start = fmt(new Date(now.getTime() - 180 * 86400000));
+        const end = fmt(new Date(now.getTime() + 180 * 86400000));
+        const seen = new Set();
+        const urls = performance.getEntriesByType('resource').map((e) => e.name);
+        for (const raw of urls) {
+          if (!/(ksrq|jsrq|startDate|endDate)=/.test(raw) || seen.has(raw)) continue;
+          seen.add(raw);
+          const url = raw
+            .replace(/(ksrq|startDate)=[^&]*/g, '$1=' + start)
+            .replace(/(jsrq|endDate)=[^&]*/g, '$1=' + end);
+          fetch(url, { credentials: 'include' })
+            .then((response) => response.text())
+            .then((text) => {
+              if (text && text.length > 40 && text.length < 200000) {
+                window.__alWide.push({ url: url.slice(0, 300), text: text });
+              }
+            })
+            .catch(() => {});
+        }
+      } catch (e) {}
+      return 'started';
+    })()
+    """
+
     /// 读取页面可见文字、同源 iframe 和表格行。只返回纯文本，不返回脚本和样式。
     private static let pageScript = """
     (() => {
@@ -173,6 +213,8 @@ final class CoursePageReader: NSObject, WKNavigationDelegate {
       }
       const tables = [];
       const texts = [];
+      const items = [];
+      const seenItems = new Set();
       for (const doc of docs) {
         try {
           if (doc.body) texts.push(clean(doc.body.innerText || ''));
@@ -189,13 +231,65 @@ final class CoursePageReader: NSObject, WKNavigationDelegate {
           }).filter((line) => line.trim());
           if (lines.length) tables.push(lines.join('\\n'));
         }
+        // 课表卡片通常把“节次 + 周次 + 地点”放在一个单元格里，单独抽出来
+        // 比整张 table 的纯文本更容易让模型正确读取周次。
+        const weekdayFor = (node) => {
+          try {
+            const td = node.closest('td');
+            if (!td) return 0;
+            const table = td.closest('table');
+            if (table) {
+              const map = {};
+              const rows = Array.from(table.querySelectorAll('tr')).slice(0, 3);
+              for (const row of rows) {
+                for (const cell of Array.from(row.children)) {
+                  const match = clean(cell.innerText).match(/(?:星期|周)([一二三四五六日])/);
+                  if (match && cell.cellIndex >= 0) {
+                    map[cell.cellIndex] = '一二三四五六日'.indexOf(match[1]) + 1;
+                  }
+                }
+              }
+              if (map[td.cellIndex]) return map[td.cellIndex];
+            }
+            if (td.cellIndex >= 1 && td.cellIndex <= 7) return td.cellIndex;
+            if (td.cellIndex >= 0 && td.cellIndex <= 6) return td.cellIndex + 1;
+          } catch (e) {}
+          return 0;
+        };
+        let courseNodes = [];
+        try {
+          courseNodes = Array.from(doc.querySelectorAll(
+            '.course-item, .courseItem, [class*="course-item"], [class*="courseItem"], [class*="course_list"] li'
+          )).slice(0, 500);
+        } catch (e) {}
+        for (const node of courseNodes) {
+          // 很多课表把详情放在隐藏的 tooltip/popover 里，innerText 读不到；
+          // textContent 能拿到每个 <p> 的课程名、节次/周次和地点。
+          const parts = Array.from(node.querySelectorAll('p'))
+            .map((p) => clean(p.textContent))
+            .filter(Boolean);
+          const text = (parts.length ? parts.join(' | ') : clean(node.textContent))
+            .replace(/\\s+/g, ' ')
+            .trim();
+          if (text.length >= 6 && text.length <= 400) {
+            const weekday = weekdayFor(node);
+            const prefix = weekday >= 1 && weekday <= 7 ? ('星期' + '一二三四五六日'[weekday - 1] + '：') : '';
+            const line = prefix + text;
+            if (!seenItems.has(line)) {
+              seenItems.add(line);
+              items.push(line);
+            }
+          }
+        }
       }
       return JSON.stringify({
         url: document.URL || location.href,
         final_url: location.href,
         title: document.title || '',
         text: texts.join('\\n\\n').slice(0, 80000),
-        tables: tables.join('\\n\\n').slice(0, 90000)
+        tables: tables.join('\\n\\n').slice(0, 90000),
+        items: items.slice(0, 400),
+        api: (window.__alWide || []).slice(0, 12)
       });
     })()
     """

@@ -50,6 +50,28 @@ class NormalizeTest(unittest.TestCase):
         payload = course_importer.parse_json_loose('```json\n{"ok": true, "courses": []}\n```')
         self.assertTrue(payload['ok'])
 
+    def test_structured_api_parser(self):
+        payload = {
+            'data': [
+                {'kcmc': '高等数学', 'jsxm': '张老师', 'jsmc': '一教101',
+                 'xqj': '1', 'zc': '1', 'sjd': '1-2', 'nyr': '2026-09-07'},
+                {'kcmc': '高等数学', 'jsxm': '张老师', 'jsmc': '一教101',
+                 'xqj': '1', 'zc': '2', 'sjd': '1-2', 'nyr': '2026-09-14'},
+                {'kcmc': '大学英语', 'jsxm': '李老师', 'jsmc': '二教202',
+                 'xqj': '3', 'zc': '1', 'sjd': '3-4', 'nyr': '2026-09-09'},
+            ]
+        }
+        result = course_importer.parse_structured_api([{'text': json.dumps(payload)}])
+        self.assertIsNotNone(result)
+        self.assertEqual(result['week_start'], dt.date(2026, 9, 7))
+        self.assertEqual(len(result['courses']), 2)
+        math = next(c for c in result['courses'] if c['name'] == '高等数学')
+        self.assertEqual(math['weeks'], [(1, 1, ''), (2, 2, '')])
+        self.assertEqual(math['periods'], [1, 2])
+
+    def test_numeric_week_string(self):
+        self.assertEqual(course_importer.normalize_weeks('15'), [(15, 15, '')])
+
     def test_period_time_map(self):
         mapping = {1: ('08:10', '08:55'), 2: ('09:00', '09:45')}
         self.assertEqual(course_importer.period_time((1, 2), mapping), ('08:10', '09:45'))

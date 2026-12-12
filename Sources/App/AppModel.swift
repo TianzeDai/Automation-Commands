@@ -3229,11 +3229,11 @@ final class AppModel: ObservableObject {
 
     func startCourseImport() {
         guard !isBusy else {
-            courseImportMessage = String(localized: "已有自动化正在运行，请先停止。")
+            rejectCourseImport(String(localized: "已有自动化正在运行，请先停止。"))
             return
         }
         guard courseImportScheduleEnabled || courseImportExamEnabled else {
-            courseImportMessage = String(localized: "请至少开启“录入课表”或“录入考试”。")
+            rejectCourseImport(String(localized: "请至少开启“录入课表”或“录入考试”。"))
             return
         }
         let doSchedule = courseImportScheduleEnabled
@@ -3246,18 +3246,18 @@ final class AppModel: ObservableObject {
 
         if useAI {
             guard hasDeepSeekKey else {
-                courseImportMessage = String(localized: "AI 识别需要 DeepSeek API key，请先在“设置 → AI”中配置。")
+                rejectCourseImport(String(localized: "AI 识别需要 DeepSeek API key，请先在“设置 → AI”中配置，或关闭“AI 识别网页”。"))
                 return
             }
             guard !configuredURL.isEmpty,
                   let url = URL(string: configuredURL),
                   url.scheme == "http" || url.scheme == "https" else {
-                courseImportMessage = String(localized: "请先在设置里填写有效的课表页面网址。")
+                rejectCourseImport(String(localized: "请先在设置里填写有效的课表页面网址。"))
                 return
             }
         }
         guard let script = PythonRuntime.script("course_importer.py", in: "CourseImport") else {
-            courseImportMessage = String(localized: "找不到课程录入脚本。")
+            rejectCourseImport(String(localized: "找不到课程录入脚本。"))
             return
         }
 
@@ -3322,6 +3322,13 @@ final class AppModel: ObservableObject {
                               pageJSON: nil)
     }
 
+    /// 运行前的失败必须可见：课程录入页常驻提示 + 系统通知 + 运行记录。
+    private func rejectCourseImport(_ message: String) {
+        courseImportMessage = message
+        alertMessage = message
+        logEvent(String(format: String(localized: "课程录入未开始：%@"), message))
+    }
+
     private func finishCourseImportBeforeStart(_ message: String) {
         courseImportRunning = false
         progressFinishing = false
@@ -3381,10 +3388,10 @@ final class AppModel: ObservableObject {
                     self.stopCourseImportProgressMonitor()
                     self.restoreCourseWindowState()
                     if let result {
-                        self.courseImportMessage = ""
-                        self.logEvent(result.ok
+                        self.courseImportMessage = result.ok
                             ? String(format: String(localized: "课程录入完成：课程新增 %lld 项，跳过 %lld 项，考试新增 %lld 项"), result.course_added, result.course_skipped, result.exam_added)
-                            : String(format: String(localized: "课程录入失败：%@"), result.message))
+                            : String(format: String(localized: "课程录入失败：%@"), result.message)
+                        self.logEvent(self.courseImportMessage)
                         AutomationNotifier.shared.showCourseImportCompletion(result)
                     } else {
                         self.courseImportMessage = String(format: String(localized: "失败：%@"), String(out.suffix(300)))
