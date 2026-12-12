@@ -106,59 +106,37 @@ struct ScheduleAdjustmentForm: View {
     let item: ScheduleEntry
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            field(String(localized: "日历")) {
-                Picker("", selection: Binding(
-                    get: { model.scheduleDraftCategory(item) },
-                    set: { model.setScheduleDraftCategory(item, $0) }
-                )) {
-                    Text("课程与考试").tag("课程与考试")
-                    Text("作业").tag("作业")
-                    Text("个人").tag("个人")
-                }
-                .labelsHidden()
-                .pickerStyle(.segmented)
+        Form {
+            Picker("日历", selection: Binding(
+                get: { model.scheduleDraftCategory(item) },
+                set: { model.setScheduleDraftCategory(item, $0) }
+            )) {
+                Text("课程与考试").tag("课程与考试")
+                Text("作业").tag("作业")
+                Text("个人").tag("个人")
             }
 
             if item.hasTimeSpan {
-                field(String(localized: "开始")) {
-                    DatePicker("", selection: Binding(
-                        get: { model.scheduleDraftDate(item) },
-                        set: { model.setScheduleDraftDate(item, $0) }
-                    ), displayedComponents: [.date, .hourAndMinute])
-                    .labelsHidden()
-                    .datePickerStyle(.field)
-                }
-                field(String(localized: "结束")) {
-                    DatePicker("", selection: Binding(
-                        get: { model.scheduleDraftEndDate(item) },
-                        set: { model.setScheduleDraftEndDate(item, $0) }
-                    ), displayedComponents: [.date, .hourAndMinute])
-                    .labelsHidden()
-                    .datePickerStyle(.field)
-                }
+                DatePicker("开始", selection: Binding(
+                    get: { model.scheduleDraftDate(item) },
+                    set: { model.setScheduleDraftDate(item, $0) }
+                ), displayedComponents: [.date, .hourAndMinute])
+                DatePicker("结束", selection: Binding(
+                    get: { model.scheduleDraftEndDate(item) },
+                    set: { model.setScheduleDraftEndDate(item, $0) }
+                ), displayedComponents: [.date, .hourAndMinute])
             } else {
-                field(item.isDeadlineLike ? String(localized: "截止时间") : String(localized: "时刻")) {
-                    DatePicker("", selection: Binding(
-                        get: { model.scheduleDraftDate(item) },
-                        set: { model.setScheduleDraftDate(item, $0) }
-                    ), displayedComponents: [.date, .hourAndMinute])
-                    .labelsHidden()
-                    .datePickerStyle(.field)
-                }
+                DatePicker(item.isDeadlineLike ? String(localized: "截止时间") : String(localized: "时刻"), selection: Binding(
+                    get: { model.scheduleDraftDate(item) },
+                    set: { model.setScheduleDraftDate(item, $0) }
+                ), displayedComponents: [.date, .hourAndMinute])
             }
         }
-    }
-
-    @ViewBuilder
-    private func field<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(title)
-                .font(.sectionCaption)
-                .foregroundStyle(.secondary)
-            content()
-                .frame(maxWidth: .infinity, alignment: .leading)
-        }
+        .formStyle(.grouped)
+        .scrollContentBackground(.hidden)
+        .contentMargins(.horizontal, 0, for: .scrollContent)
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.horizontal, -14)
     }
 }
 

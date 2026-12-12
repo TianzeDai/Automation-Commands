@@ -36,11 +36,23 @@ enum SettingsTab: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
+struct SettingsPaneHeightKey: PreferenceKey {
+    static var defaultValue: [SettingsTab: CGFloat] = [:]
+
+    static func reduce(value: inout [SettingsTab: CGFloat],
+                       nextValue: () -> [SettingsTab: CGFloat]) {
+        value.merge(nextValue(), uniquingKeysWith: { $1 })
+    }
+}
+
 struct SettingsView: View {
     @State private var selectedTab: SettingsTab = .general
+    @State private var paneHeights: [SettingsTab: CGFloat] = [:]
 
     private let windowWidth: CGFloat = 760
-    private let windowHeight: CGFloat = 620
+    private let maximumHeight: CGFloat = 620
+    private let minimumHeight: CGFloat = 160
+    private let heightBuffer: CGFloat = 8
 
     var body: some View {
         TabView(selection: $selectedTab) {
@@ -62,6 +74,22 @@ struct SettingsView: View {
         }
         .frame(width: windowWidth, height: windowHeight)
         .background(Color.settingsBackground)
+        .animation(.easeInOut(duration: 0.18), value: windowHeight)
+    }
+
+    private var windowHeight: CGFloat {
+        let measured = paneHeights[selectedTab] ?? fallbackHeight
+        return min(max(measured + heightBuffer, minimumHeight), maximumHeight)
+    }
+
+    private var fallbackHeight: CGFloat {
+        switch selectedTab {
+        case .general: return 300
+        case .automation: return maximumHeight
+        case .ai: return 470
+        case .permissions: return 280
+        case .advanced: return 180
+        }
     }
 
     private func pane<Content: View>(_ tab: SettingsTab,
@@ -74,6 +102,17 @@ struct SettingsView: View {
                 .padding(.horizontal, 22)
                 .padding(.top, 18)
                 .padding(.bottom, 26)
+                .background(
+                    GeometryReader { proxy in
+                        Color.clear.preference(
+                            key: SettingsPaneHeightKey.self,
+                            value: [tab: proxy.size.height]
+                        )
+                    }
+                )
+        }
+        .onPreferenceChange(SettingsPaneHeightKey.self) { heights in
+            paneHeights.merge(heights) { _, new in new }
         }
         .background(Color.settingsBackground)
         .tag(tab)
@@ -353,14 +392,18 @@ struct AutomationSettingsPane: View {
                 Text(String(localized: "日程类别"))
                     .font(.system(size: 13, weight: .semibold))
                     .padding(.horizontal, 2)
-                Form {
-                    ForEach(ScheduleCategoryRule.categoryOrder, id: \.self) { category in
+                VStack(spacing: 0) {
+                    ForEach(Array(ScheduleCategoryRule.categoryOrder.enumerated()), id: \.element) { index, category in
                         ScheduleCategorySettingsRow(category: category)
+                        if index < ScheduleCategoryRule.categoryOrder.count - 1 {
+                            SettingsDivider()
+                        }
                     }
                 }
-                .formStyle(.grouped)
-                .scrollContentBackground(.hidden)
-                .fixedSize(horizontal: false, vertical: true)
+                .background(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(Color.settingsCard)
+                )
                 Text(String(localized: "每个类别最多 3 个提醒。修改会立即保存，并用于下一次日程提取。"))
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
@@ -473,35 +516,38 @@ struct ScheduleCategorySettingsRow: View {
     }
 
     var body: some View {
-        Group {
-            // 放进 grouped Form 后，SwiftUI 会把日历选择器画成系统设置里的
-            // “文字 + 右侧圆形上下按钮”，不套任何自绘外框。
-            Picker(selection: Binding(
-                get: { rule.calendar },
-                set: { model.setScheduleCategoryCalendar(category, calendar: $0) }
-            )) {
-                ForEach(model.scheduleCalendarOptions(for: rule), id: \.self) { name in
-                    // 选项是真实的日历名（数据），内置的几个在英文下显示译文，自建的原样显示。
-                    Text(LocalizedStringKey(name)).tag(name)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Image(systemName: ScheduleCategoryRule.symbol(for: category))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 20)
+                Text(LocalizedStringKey(category))
+                    .font(.system(size: 13, weight: .medium))
+                Spacer(minLength: 8)
+                Menu {
+                    ForEach(model.scheduleCalendarOptions(for: rule), id: \.self) { name in
+                        Button {
+                            model.setScheduleCategoryCalendar(category, calendar: name)
+                        } label: {
+                            Text(LocalizedStringKey(name))
+                        }
+                    }
+                } label: {
+                    (Text(LocalizedStringKey(rule.calendar))
+                     + Text(" ")
+                     + Text(Image(systemName: "chevron.up.chevron.down"))
+                        .font(.system(size: 9, weight: .semibold)))
+                        .font(.system(size: 13))
                 }
-            } label: {
-                Label {
-                    // 分类名是数据键，但内置的几个（课程与考试/作业/个人）在英文下走一遍
-                    // key 查找就能显示译文；用户自建的分类查不到会原样显示。
-                    Text(LocalizedStringKey(category))
-                        .font(.system(size: 13, weight: .medium))
-                } icon: {
-                    Image(systemName: ScheduleCategoryRule.symbol(for: category))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 20)
-                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
             }
 
             HStack(spacing: 6) {
                 Text(String(localized: "提醒"))
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
-                    // 英文 “Reminder” 比中文宽，固定 40pt 会被折成两行。
                     .fixedSize()
                     .frame(minWidth: 40, alignment: .leading)
                 if reminderChips.isEmpty {
@@ -560,6 +606,8 @@ struct ScheduleCategorySettingsRow: View {
                     .foregroundStyle(.orange)
             }
         }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
     }
 }
 
