@@ -3297,8 +3297,8 @@ final class AppModel: ObservableObject {
                         return
                     }
                     self.courseImportMessage = String(localized: "正在用 AI 识别课表…")
-                    self.courseImportPhase = "fetch"
-                    self.courseImportStageStartedAt = Date()
+                    // 不要在这里重置阶段开始时间：页面读取已经占用了第一段进度，
+                    // 重置会让进度条从 50% 退回 0。
                     self.runCourseImportScript(script: script,
                                                doSchedule: doSchedule,
                                                doExam: doExam,
