@@ -702,6 +702,19 @@ def _int(value, default=0):
             return default
 
 
+def normalize_weekday(value):
+    text = str(value or "").strip()
+    m = re.search(r'[一二三四五六日天]', text)
+    if m:
+        return {"一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "日": 7, "天": 7}[m.group(0)]
+    number = _int(text)
+    if 1 <= number <= 7:
+        return number
+    if number == 0:
+        return 7
+    return 0
+
+
 def parse_date_value(value):
     text = str(value or "").strip()
     m = re.search(r'(20\d{2})[-/.年](\d{1,2})[-/.月](\d{1,2})', text)
@@ -795,7 +808,7 @@ def normalize_ai_payload(payload, now=None):
         if not isinstance(item, dict):
             skipped += 1; continue
         name = str(item.get("name") or "").strip()
-        weekday = _int(item.get("weekday"))
+        weekday = normalize_weekday(item.get("weekday"))
         weeks = normalize_weeks(item.get("weeks") or item.get("weeks_text"))
         periods = normalize_periods(item.get("periods"))
         start_time = normalize_time(item.get("start_time"))
