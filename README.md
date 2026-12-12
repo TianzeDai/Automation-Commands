@@ -7,7 +7,7 @@
 ## 下载安装
 
 - 最新版下载：<https://github.com/TianzeDai/automated-commands/releases/latest>
-- 下载 `AutomationCommands-2.1-macOS-arm64.zip`，解压后双击 `安装.command`；被系统拦截时右键 → 打开。
+- 在 Releases 里下载最新的 `AutomationCommands-*-macOS-arm64.zip`，解压后双击 `安装.command`；被系统拦截时右键 → 打开。
 - 也可以手动把 `自动化指令.app` 和 `自动化指令引擎.app` 一起拖到 `~/Applications`。
 
 要求：Apple 芯片、macOS 27.2 或更新；需要系统 `python3`（安装 Xcode Command Line Tools 即可，`xcode-select --install`）。应用是 ad-hoc 签名、未公证，首次打开需要右键 → 打开；首次运行还要授予辅助功能、自动化、日历和通知权限。
