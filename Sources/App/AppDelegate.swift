@@ -206,8 +206,8 @@ final class AutomationNotifier: NSObject, UNUserNotificationCenterDelegate {
         let content = UNMutableNotificationContent()
         let names = apps.joined(separator: String(localized: "、"))
         content.title = String(format: String(localized: "%@未登录，聊天日程提取未完成"), names)
-        content.body = String(format: String(localized: "已等待 %lld 秒仍未完成登录。请打开%@扫码登录后重新运行；其他聊天软件已继续处理。"),
-                              seconds, names)
+        content.body = String(format: String(localized: "已等待 %lld 秒仍未完成登录。请完成登录后重新运行；其他聊天软件已继续处理。"),
+                              seconds)
         content.sound = .default
         content.categoryIdentifier = completionCategoryID
         content.threadIdentifier = "automation-notice"

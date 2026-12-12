@@ -48,6 +48,34 @@ final class FrontGuard {
 
     var isActive: Bool { active }
 
+    /// 需要用户手动登录时，暂时不再把聊天 App 按回后台：
+    /// 登录窗口刚被抬到前台，守卫如果继续工作会立刻把它压回去。
+    /// 与「用户主动点了聊天窗口」共用同一个让位机制。
+    func pause(for seconds: TimeInterval) {
+        guard active else { return }
+        suspendUntil = Date().addingTimeInterval(seconds)
+        log("pause \(Int(seconds))s for login")
+    }
+
+    /// 用 bin/activate 助手激活聊天 App。macOS 14+ 普通 GUI App 直接
+    /// 调 NSRunningApplication.activate 会被系统忽略，助手进程不受限制。
+    func activateChatApp(_ bundleID: String) {
+        guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first else { return }
+        _ = activate(app)
+    }
+
+    /// 手动登录结束（或超时跳过）：恢复守卫，并把前台交还给运行前用户
+    /// 所在的 App。聊天窗口留在后台而不是隐藏——隐藏后的窗口无法再用
+    /// 后台点击读取，提取只能继续在“可见但在后面”的状态下进行。
+    func resumeAndReturnToKeeper() {
+        guard active else { return }
+        suspendUntil = nil
+        if let target = preferredTarget() {
+            _ = activate(target)
+        }
+        log("manual login finished, returning to keeper")
+    }
+
     /// 开始守卫。`keeper` 为空时取当前前台 App；如果用户本来就停在聊天 App 里，
     /// 就没有可归还的目标，直接不启动（避免自我拉锯）。
     func start(keeper: NSRunningApplication?) {

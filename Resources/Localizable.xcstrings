@@ -193,18 +193,34 @@
         }
       }
     },
-    "%@ · 等待扫码登录%@": {
+    "%@ · 后台尝试登录%@": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "%@ · Waiting for QR code sign-in%@"
+            "value": "%@ · Trying sign-in in the background%@"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "%@ · 等待扫码登录%@"
+            "value": "%@ · 后台尝试登录%@"
+          }
+        }
+      }
+    },
+    "%@ · 等待手动登录%@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ · Waiting for manual sign-in%@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ · 等待手动登录%@"
           }
         }
       }
@@ -273,18 +289,34 @@
         }
       }
     },
-    "%@尚未登录，正在等待扫码登录（最多 %lld 秒），登录后会自动继续。": {
+    "%@未登录，正在后台尝试自动登录（最多 %lld 秒）。": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "%@ is not signed in. Waiting for QR code sign-in (up to %llds); extraction continues automatically after sign-in."
+            "value": "%@ is not signed in. Trying one-click sign-in in the background (up to %llds)."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "%@尚未登录，正在等待扫码登录（最多 %lld 秒），登录后会自动继续。"
+            "value": "%@未登录，正在后台尝试自动登录（最多 %lld 秒）。"
+          }
+        }
+      }
+    },
+    "%@需要手动登录：登录窗口已打开，完成后会自动回到后台继续（最多 %lld 秒）。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ needs a manual sign-in: the login window is open. It returns to the background automatically once done (up to %llds)."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@需要手动登录：登录窗口已打开，完成后会自动回到后台继续（最多 %lld 秒）。"
           }
         }
       }
@@ -3585,18 +3617,18 @@
         }
       }
     },
-    "已等待 %lld 秒仍未完成登录。请打开%@扫码登录后重新运行；其他聊天软件已继续处理。": {
+    "已等待 %lld 秒仍未完成登录。请完成登录后重新运行；其他聊天软件已继续处理。": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Waited %lld seconds but sign-in did not complete. Open %@, scan the QR code to sign in, then run again. Other chat apps have already been processed."
+            "value": "Waited %lld seconds but sign-in did not complete. Sign in, then run again. Other chat apps have already been processed."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "已等待 %lld 秒仍未完成登录。请打开%@扫码登录后重新运行；其他聊天软件已继续处理。"
+            "value": "已等待 %lld 秒仍未完成登录。请完成登录后重新运行；其他聊天软件已继续处理。"
           }
         }
       }
@@ -8449,18 +8481,34 @@
         }
       }
     },
-    "等待扫码登录%@": {
+    "后台尝试登录%@": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Waiting for QR code sign-in%@"
+            "value": "Trying sign-in in the background%@"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "等待扫码登录%@"
+            "value": "后台尝试登录%@"
+          }
+        }
+      }
+    },
+    "等待手动登录%@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Waiting for manual sign-in%@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "等待手动登录%@"
           }
         }
       }

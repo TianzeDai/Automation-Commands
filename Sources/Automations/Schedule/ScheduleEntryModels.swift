@@ -327,3 +327,23 @@ struct ScheduleReport: Decodable {
     var tomorrow: [ScheduleEntry]?
     var day_after: [ScheduleEntry]?
 }
+
+extension ScheduleEntry {
+    /// 看板直接读取系统日历时构造的行；字段与报告里的 `calendar` 行保持一致。
+    init(calendarEvent event: CalendarEventInfo, start: String, end: String) {
+        self.init(title: event.title,
+                  calendar: event.calendar,
+                  start: start,
+                  end: end,
+                  reason: nil,
+                  source: "calendar",
+                  evidence: nil,
+                  location: event.location.isEmpty ? nil : event.location,
+                  alarm_note: nil,
+                  uid: event.uid.isEmpty ? nil : event.uid,
+                  ai_direction: nil,
+                  ai_note: nil,
+                  ai_resolved: nil,
+                  requirements: nil)
+    }
+}

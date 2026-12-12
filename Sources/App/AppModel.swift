@@ -83,6 +83,16 @@ final class AppModel: ObservableObject {
     @Published var reportText = ""
     @Published var reportSelectedCourse = ""
     @Published var scheduleReport: ScheduleReport?
+    /// 直接从系统日历读到的日程快照（今天到未来 60 天，必要时更长）。
+    /// 看板「概述」以这份数据为准，报告只用来兜底和补极远的条目。
+    @Published var liveScheduleEntries: [ScheduleEntry] = []
+    @Published private(set) var liveScheduleUpdatedAt: Date?
+    @Published var liveScheduleError: String?
+    private var liveScheduleLoading = false
+    private var liveScheduleWindowEnd: Date?
+    private var scheduleLiveTimer: Timer?
+    private var scheduleActivationObserver: NSObjectProtocol?
+    private var lastScheduleReportData: Data?
     @Published var upcomingExams: [UpcomingExam] = []
     @Published var upcomingExamsLoading = false
     @Published var upcomingExamsError: String?
@@ -331,6 +341,10 @@ final class AppModel: ObservableObject {
 
     init() {
         CalendarService.shared.start()
+        // 系统日历一变，看板就自己重读，不需要用户点刷新键。
+        CalendarService.shared.onStoreChanged = { [weak self] in
+            Task { @MainActor in self?.refreshScheduleBoardLive() }
+        }
         AIWebLookupService.shared.start()
         loadScheduleCategoryRules()
         DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
@@ -494,6 +508,7 @@ final class AppModel: ObservableObject {
         self.dockTimer = dockTimer
         startDailyTimer()
         startCourseImportTimer()
+        startScheduleLiveRefresh()
         // 外部包要先读进内存，侧栏顺序和冷启动默认页才能包含它们。
         reloadAutomationPackages()
         // 冷启动默认进入侧栏里用户排序后的第一个自动化。
@@ -515,6 +530,10 @@ final class AppModel: ObservableObject {
         courseImportTimer?.invalidate()
         courseImportProgressTimer?.invalidate()
         adviceTimer?.invalidate()
+        scheduleLiveTimer?.invalidate()
+        if let scheduleActivationObserver {
+            NotificationCenter.default.removeObserver(scheduleActivationObserver)
+        }
         if let dailyActivity { ProcessInfo.processInfo.endActivity(dailyActivity) }
     }
 
@@ -795,7 +814,7 @@ final class AppModel: ObservableObject {
         }
         if newValue == .report { reloadReport() }
         if newValue == .schedule || newValue == .scheduleReport {
-            reloadScheduleReport()
+            refreshScheduleBoardLive()
             if newValue == .scheduleReport { reloadUpcomingExams() }
         }
     }
@@ -926,7 +945,11 @@ final class AppModel: ObservableObject {
         }
         if scheduleLiveState == "login" {
             let wait = scheduleLiveRemaining > 0 ? String(format: String(localized: "，剩余 %lld 秒"), scheduleLiveRemaining) : ""
-            return appName.isEmpty ? String(format: String(localized: "等待扫码登录%@"), wait) : String(format: String(localized: "%@ · 等待扫码登录%@"), appName, wait)
+            return appName.isEmpty ? String(format: String(localized: "后台尝试登录%@"), wait) : String(format: String(localized: "%@ · 后台尝试登录%@"), appName, wait)
+        }
+        if scheduleLiveState == "login-manual" {
+            let wait = scheduleLiveRemaining > 0 ? String(format: String(localized: "，剩余 %lld 秒"), scheduleLiveRemaining) : ""
+            return appName.isEmpty ? String(format: String(localized: "等待手动登录%@"), wait) : String(format: String(localized: "%@ · 等待手动登录%@"), appName, wait)
         }
         if scheduleLiveState == "login-failed" {
             return appName.isEmpty ? String(localized: "无法登录，已跳过") : String(format: String(localized: "%@ · 无法登录，已跳过"), appName)
@@ -2234,18 +2257,153 @@ final class AppModel: ObservableObject {
         (scheduleReport?.skipped ?? []).filter(\.isVoluntaryEntry)
     }
 
+    /// 手动刷新（工具栏刷新键）：重读报告文件与系统日历，并刷新重要事项。
+    func refreshScheduleBoard() {
+        reloadScheduleReport()
+        reloadLiveScheduleEntries()
+        reloadUpcomingExams()
+    }
+
+    /// 自动刷新：系统日历变化、App 回到前台、或看板开着时每分钟执行一次。
+    /// 静默进行：报告文件没变就不重新解码，也不会反复弹失败通知。
+    func refreshScheduleBoardLive() {
+        guard selection == .schedule || selection == .scheduleReport else { return }
+        reloadScheduleReportIfChanged()
+        reloadLiveScheduleEntries()
+    }
+
+    private func startScheduleLiveRefresh() {
+        scheduleLiveTimer?.invalidate()
+        let timer = Timer(timeInterval: 60, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.refreshScheduleBoardLive() }
+        }
+        timer.tolerance = 10
+        RunLoop.main.add(timer, forMode: .common)
+        scheduleLiveTimer = timer
+        scheduleActivationObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main) { [weak self] _ in
+                Task { @MainActor in self?.refreshScheduleBoardLive() }
+            }
+    }
+
+    /// 直接从系统日历读日程快照。窗口覆盖“昨天 00:00 → 未来 60 天”；
+    /// 报告里若还有更远的「已创建/已更新」日程，就再延到它们之后，
+    /// 保证看板会显示的每一条都能在日历里核对到。
+    func reloadLiveScheduleEntries() {
+        guard !liveScheduleLoading else { return }
+        liveScheduleLoading = true
+        let calendar = Calendar.current
+        let now = Date()
+        let todayStart = calendar.startOfDay(for: now)
+        let from = calendar.date(byAdding: .day, value: -1, to: todayStart) ?? now
+        var to = calendar.date(byAdding: .day, value: 60, to: todayStart)
+            ?? now.addingTimeInterval(60 * 86_400)
+        let extras = (scheduleReport?.created ?? []) + (scheduleReport?.updated ?? [])
+        if let latest = extras.compactMap({ $0.endDate ?? $0.startDate }).max(),
+           latest > to {
+            // 一年以外的事件只在“报告里还有”时保留，避免为了极远的一条
+            // 日程去读好几年的事件。
+            let cap = calendar.date(byAdding: .day, value: 365, to: now) ?? latest
+            to = min(latest.addingTimeInterval(86_400), cap)
+        }
+        let calendars = Set(scheduleCategoryRules.map(\.calendar)).sorted()
+        CalendarService.shared.listEvents(from: from, to: to, calendarTitles: calendars) { [weak self] events, error in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.liveScheduleLoading = false
+                if let error {
+                    // 读取失败时保留上一次成功的快照，看板至少还能显示原有内容；
+                    // 只在错误内容变化时提示一次，避免自动刷新反复弹通知。
+                    if error != self.liveScheduleError {
+                        self.liveScheduleError = error
+                        AutomationNotifier.shared.showNotice(
+                            title: String(localized: "日程看板"), body: error)
+                    }
+                    return
+                }
+                let formatter = DateFormatter()
+                formatter.locale = Locale(identifier: "en_US_POSIX")
+                formatter.timeZone = .current
+                formatter.dateFormat = "yyyy-MM-dd'T'HH:mm:ss"
+                self.liveScheduleEntries = events.map { event in
+                    var entry = ScheduleEntry(calendarEvent: event,
+                                              start: formatter.string(from: event.start),
+                                              end: formatter.string(from: event.end))
+                    // 报告里的 calendar 字段是逻辑类别（课程与考试 / 作业 / 个人），
+                    // 系统日历名只是设置项的实现细节，这里保持一致。
+                    entry.calendar = self.scheduleLogicalCategory(entry.calendar)
+                    return entry
+                }
+                self.liveScheduleError = nil
+                self.liveScheduleWindowEnd = to
+                self.liveScheduleUpdatedAt = Date()
+            }
+        }
+    }
+
+    /// 「概述」的数据源：读到系统日历后，日历就是唯一的来源。报告里的
+    /// 「已创建/已更新」也只有在日历里还找得到时才显示（窗口内由日历快照
+    /// 提供，窗口外的极远条目才直接沿用报告），所以日历里删掉或改期的
+    /// 旧条目不会继续挂在看板上。读不到日历时仍用报告兜底。
+    var scheduleBoardEntries: [ScheduleEntry] {
+        let report = scheduleReport
+        let base: [ScheduleEntry]
+        if liveScheduleUpdatedAt != nil {
+            let windowEnd = liveScheduleWindowEnd ?? .distantPast
+            let farExtras = ((report?.created ?? []) + (report?.updated ?? []))
+                .filter { item in
+                    guard let date = item.startDate ?? item.endDate else { return false }
+                    return date > windowEnd
+                }
+            base = liveScheduleEntries + farExtras
+        } else {
+            base = (report?.today ?? []) + (report?.tomorrow ?? [])
+                + (report?.day_after ?? []) + (report?.created ?? []) + (report?.updated ?? [])
+        }
+        var seen = Set<String>()
+        var result: [ScheduleEntry] = []
+        for item in base {
+            var keys = ["day:\(item.dayDedupKey)"]
+            if let uid = item.uid, !uid.isEmpty { keys.append("uid:\(uid)") }
+            guard !keys.contains(where: seen.contains) else { continue }
+            keys.forEach { seen.insert($0) }
+            result.append(item)
+        }
+        return result
+    }
+
     func reloadScheduleReport() {
         do {
             let data = try Data(contentsOf: scheduleReportURL)
+            lastScheduleReportData = data
             let decoded = try JSONDecoder().decode(ScheduleReport.self, from: data)
             scheduleReport = nil
             scheduleReport = decoded
         } catch {
+            lastScheduleReportData = nil
             scheduleReport = nil
             AutomationNotifier.shared.showNotice(
                 title: String(localized: "日程看板"),
                 body: String(format: String(localized: "刷新日程看板失败：%@"), error.localizedDescription))
         }
+        syncScheduleDrafts()
+    }
+
+    /// 自动刷新用：文件没改动就不重新解码，避免每分钟无条件刷新界面。
+    private func reloadScheduleReportIfChanged() {
+        guard let data = try? Data(contentsOf: scheduleReportURL),
+              data != lastScheduleReportData else { return }
+        lastScheduleReportData = data
+        guard let decoded = try? JSONDecoder().decode(ScheduleReport.self, from: data) else { return }
+        scheduleReport = nil
+        scheduleReport = decoded
+        syncScheduleDrafts()
+    }
+
+    /// 依据最新报告初始化待确认/需报名行的时间、日历和地点草稿。
+    private func syncScheduleDrafts() {
         for item in (scheduleReport?.pending ?? []) + (scheduleReport?.skipped ?? []) {
             if item.ai_resolved == true,
                let start = parseScheduleDate(item.start) ?? parseScheduleDate(item.end) {
@@ -2798,6 +2956,8 @@ final class AppModel: ObservableObject {
         report.tomorrow?.removeAll(where: matches)
         report.day_after?.removeAll(where: matches)
         scheduleReport = report
+        // 看板「概述」读的是系统日历快照，这里同步删掉，行才会立即消失。
+        liveScheduleEntries.removeAll(where: matches)
         scheduleDraftDates[item.id] = nil
         scheduleDraftEndDates[item.id] = nil
         scheduleDraftCategories[item.id] = nil
@@ -2999,7 +3159,6 @@ final class AppModel: ObservableObject {
 
     private func handleScheduleLiveState(previous: String, app: String, state: String) {
         guard scheduleRunning, schedulePhase == .extracting else { return }
-        guard state == "login" || previous == "login" else { return }
         let name: String
         switch app {
         case "wechat": name = String(localized: "微信")
@@ -3007,14 +3166,48 @@ final class AppModel: ObservableObject {
         case "wecom": name = String(localized: "企业微信")
         default: name = String(localized: "聊天软件")
         }
+        // 手动登录阶段结束（登录成功或超时跳过）：立刻把聊天 App 收回后台。
+        if previous == "login-manual", state != "login-manual" {
+            settleManualLogin(app: app)
+        }
         let body: String
         if state == "login" {
-            body = String(format: String(localized: "%@尚未登录，正在等待扫码登录（最多 %lld 秒），登录后会自动继续。"), name, chatLoginTimeout)
-        } else {
+            // 无人值守：先在后景点登录键，全程不抬窗口、不抢前台。
+            body = String(format: String(localized: "%@未登录，正在后台尝试自动登录（最多 %lld 秒）。"), name, chatLoginTimeout)
+        } else if state == "login-manual" {
+            // 后景点不到登录键（扫码/手机确认）：只有这时才把登录窗口交给用户。
+            beginManualLogin(app: app)
+            body = String(format: String(localized: "%@需要手动登录：登录窗口已打开，完成后会自动回到后台继续（最多 %lld 秒）。"), name, chatLoginTimeout)
+        } else if state == "login-failed" {
+            // 登录超时不等于“登录完成”；收尾时会另发“未登录”通知。
+            body = String(format: String(localized: "%@ · 无法登录，已跳过"), name)
+        } else if previous == "login" || previous == "login-manual" {
             body = String(format: String(localized: "%@登录完成，继续提取聊天记录。"), name)
+        } else {
+            return
         }
         AutomationNotifier.shared.begin(name: String(localized: "聊天日程提取"), body: body,
                                         allowDelay: dailyRunKeyInProgress != nil)
+    }
+
+    /// 需要用户手动登录：只在这一刻暂停守卫并把登录窗口抬到前台，
+    /// 其余时间（包括一键登录尝试）全部留在后台。
+    private func beginManualLogin(app: String) {
+        guard !app.isEmpty else { return }
+        if FrontGuard.shared.isActive {
+            FrontGuard.shared.pause(for: TimeInterval(chatLoginTimeout) + 20)
+        }
+        bringChatLoginWindowsToFront([app])
+    }
+
+    /// 用户操作完（或超时跳过）：字面隐藏聊天 App，把前台还给用户原来的
+    /// App，恢复守卫。读取聊天需要点击时，脚本会把它“可见但不激活”地
+    /// 放回后台（隐藏窗口收不到后台点击），读完再藏起来。
+    private func settleManualLogin(app: String) {
+        if let bundleID = Self.chatAppBundleIDs[app] {
+            NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first?.hide()
+        }
+        FrontGuard.shared.resumeAndReturnToKeeper()
     }
 
     private func startDailyTimer() {
@@ -3218,6 +3411,60 @@ final class AppModel: ObservableObject {
               chatBundleIDs.contains(bundleID) else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
             resume.activate(options: [.activateAllWindows])
+        }
+    }
+
+    private static let chatAppBundleIDs: [String: String] = [
+        "wechat": "com.tencent.xinWeChat",
+        "qq": "com.tencent.qq",
+        "wecom": "com.tencent.WeWorkMac",
+    ]
+
+    /// 把聊天软件的登录窗口抬到最前面，让用户可以直接扫码/点登录。
+    /// 登录窗口可能刚打开、还在加载，所以激活后隔几秒再抬两次。
+    /// 多个软件时按相反顺序激活，最终停在用户选择顺序里的第一个。
+    private func bringChatLoginWindowsToFront(_ keys: [String]) {
+        let bundles = keys.compactMap { Self.chatAppBundleIDs[$0] }
+        guard !bundles.isEmpty else { return }
+        for (index, bundleID) in bundles.reversed().enumerated() {
+            guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first else { continue }
+            // macOS 14+ 普通 GUI App 直接 activate 会被系统忽略，
+            // 统一走 FrontGuard 的 bin/activate 助手。
+            FrontGuard.shared.activateChatApp(bundleID)
+            let base = 0.4 + Double(index) * 0.6
+            for offset in [0.0, 1.5, 4.0] {
+                DispatchQueue.main.asyncAfter(deadline: .now() + base + offset) {
+                    Self.raiseLoginPanel(processIdentifier: app.processIdentifier)
+                }
+            }
+        }
+    }
+
+    /// 在 App 的窗口里找出扫码/登录面板（明显小于聊天主窗口），单独抬到最前。
+    /// 没有辅助功能权限时 AX 调用会静默失败，App 激活本身仍然生效。
+    private static func raiseLoginPanel(processIdentifier pid: pid_t) {
+        let element = AXUIElementCreateApplication(pid)
+        var rawWindows: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, kAXWindowsAttribute as CFString, &rawWindows) == .success,
+              let windows = rawWindows as? [AXUIElement], !windows.isEmpty else { return }
+        func size(of window: AXUIElement) -> CGSize? {
+            var raw: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(window, kAXSizeAttribute as CFString, &raw) == .success,
+                  let value = raw, CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
+            var size = CGSize.zero
+            guard AXValueGetValue(value as! AXValue, .cgSize, &size) else { return nil }
+            return size
+        }
+        // 登录面板通常是这个 App 里最小的独立窗口。登录成功后它就不存在了，
+        // 这时什么都不要抬，避免把聊天主窗口或别的窗口抢到前面。
+        let panel = windows.compactMap { window -> (AXUIElement, CGFloat)? in
+            guard let size = size(of: window) else { return nil }
+            guard size.width >= 200, size.width < 800,
+                  size.height >= 240, size.height < 800 else { return nil }
+            return (window, size.width * size.height)
+        }.min { $0.1 < $1.1 }?.0
+        if let target = panel {
+            AXUIElementPerformAction(target, kAXRaiseAction as CFString)
         }
     }
 
@@ -3669,6 +3916,7 @@ final class AppModel: ObservableObject {
             var outDir = ""
             var err = ""
             var loginFailures: [String] = []
+            var loginFailureKeys: [String] = []
             var extractedChats = 0
             if doExtract && needsIdleWait {
                 while IdleMonitor.seconds() < uiIdleThreshold {
@@ -3700,6 +3948,7 @@ final class AppModel: ObservableObject {
                     if let data = try? Data(contentsOf: reportURL),
                        let report = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
                         loginFailures = report["login_failures"] as? [String] ?? []
+                        loginFailureKeys = report["login_failure_keys"] as? [String] ?? []
                         if let apps = report["apps"] as? [String: Any] {
                             for value in apps.values {
                                 if let app = value as? [String: Any],
@@ -3736,16 +3985,24 @@ final class AppModel: ObservableObject {
                 self.reloadScheduleReport()
                 self.reloadUpcomingExams()
                 let wasCancelled = self.scheduleCancelled
+                let failures = loginFailures
+                let unattendedRun = self.scheduleRunUnattended
                 FrontGuard.shared.stop()
-                self.restoreScheduleFrontmost()
+                AutomationNotifier.shared.end()
+                if !failures.isEmpty && !unattendedRun {
+                    // 普通模式登录失败：把登录窗口抬到前台，用户可直接登录。
+                    self.scheduleResumeApplication = nil
+                    self.bringChatLoginWindowsToFront(loginFailureKeys)
+                } else {
+                    // 无人值守：所有窗口都留在后台，失败只发系统通知。
+                    self.restoreScheduleFrontmost()
+                }
                 if wasCancelled {
                     self.scheduleCancelled = false
                     self.scheduleMessage = ""
                 } else {
                     self.scheduleMessage = (err.isEmpty || err == "cancelled") ? "" : String(format: String(localized: "处理失败：%@"), String(err.suffix(300)))
                 }
-                let failures = loginFailures
-                AutomationNotifier.shared.end()
                 if !failures.isEmpty {
                     AutomationNotifier.shared.showChatLoginFailed(apps: failures, seconds: loginTimeout)
                 }

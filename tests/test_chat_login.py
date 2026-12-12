@@ -170,6 +170,159 @@ class LoginDetectionTest(unittest.TestCase):
         self.assertEqual(result, (None, 'login-timeout'))
         self.assertTrue(calls['progress'])
 
+    def test_safe_login_click_requires_frontmost_window(self):
+        clicked = []
+        old = {'frontmost': export_chats.uia.frontmost,
+               'click': export_chats.uia.click}
+        export_chats.uia.frontmost = lambda: '浏览器'
+        export_chats.uia.click = lambda x, y, count=1: clicked.append((x, y))
+        try:
+            data = ocr([('重新登录', 100, 200, 80, 20)])
+            ok = export_chats._safe_login_click('wechat', data, win(1200, 800))
+        finally:
+            export_chats.uia.frontmost = old['frontmost']
+            export_chats.uia.click = old['click']
+        self.assertFalse(ok)
+        self.assertEqual(clicked, [])
+
+    def test_safe_login_click_clicks_when_window_is_frontmost(self):
+        clicked = []
+        old = {'frontmost': export_chats.uia.frontmost,
+               'click': export_chats.uia.click}
+        export_chats.uia.frontmost = lambda: '微信'
+        export_chats.uia.click = lambda x, y, count=1: clicked.append((x, y))
+        try:
+            data = ocr([('重新登录', 100, 200, 80, 20)])
+            ok = export_chats._safe_login_click('wechat', data, win(1200, 800))
+        finally:
+            export_chats.uia.frontmost = old['frontmost']
+            export_chats.uia.click = old['click']
+        self.assertTrue(ok)
+        self.assertEqual(len(clicked), 1)
+
+    def test_wait_for_login_treats_expired_chat_window_as_login(self):
+        """An expired session in the big window must report login, not a
+        missing window, and must try the one-click login there."""
+        calls = {'click': 0, 'progress': []}
+        old = {
+            'focus': export_chats.uia.focus,
+            'winlist': export_chats.uia.winlist,
+            'frontmost': export_chats.uia.frontmost,
+            'click': export_chats.uia.click,
+            'sleep': export_chats.time.sleep,
+            'progress': export_chats.set_progress,
+            'probe': export_chats.probe_window,
+        }
+        export_chats.uia.focus = lambda app: None
+        export_chats.uia.winlist = lambda: {'windows': [
+            {'owner': '微信', 'onscreen': True, 'w': 1200, 'h': 800, 'x': 0, 'y': 0, 'id': 5},
+        ], 'frontmost': '微信'}
+        export_chats.uia.frontmost = lambda: '微信'
+        export_chats.time.sleep = lambda seconds: None
+        export_chats.set_progress = lambda *a, **k: calls['progress'].append(k.get('remaining'))
+        export_chats.probe_window = lambda w, path: ocr([
+            ('登录已过期，请重新登录', 300, 200, 500, 30),
+            ('重新登录', 540, 300, 120, 30),
+        ], width=2400, height=1600)
+        def click(x, y, count=1):
+            calls['click'] += 1
+        export_chats.uia.click = click
+        try:
+            result = export_chats.wait_for_login('wechat', 0.05, Path('/tmp'))
+        finally:
+            export_chats.uia.focus = old['focus']
+            export_chats.uia.winlist = old['winlist']
+            export_chats.uia.frontmost = old['frontmost']
+            export_chats.uia.click = old['click']
+            export_chats.time.sleep = old['sleep']
+            export_chats.set_progress = old['progress']
+            export_chats.probe_window = old['probe']
+        self.assertEqual(result, (None, 'login-timeout'))
+        self.assertTrue(calls['click'] >= 1)
+
+    def test_unattended_login_requests_manual_when_no_button(self):
+        """A QR panel has no clickable login button: the window is only then
+        handed to the user (login-manual), never raised before that."""
+        states = []
+        old = {
+            'unattended': export_chats.UNATTENDED,
+            'grace': export_chats.MANUAL_LOGIN_GRACE,
+            'winlist': export_chats.uia.winlist,
+            'frontmost': export_chats.uia.frontmost,
+            'click': export_chats.uia.click,
+            'sleep': export_chats.time.sleep,
+            'progress': export_chats.set_progress,
+            'probe': export_chats.probe_window,
+        }
+        export_chats.UNATTENDED = True
+        export_chats.MANUAL_LOGIN_GRACE = 0
+        export_chats.uia.winlist = lambda: {'windows': [
+            {'owner': '微信', 'onscreen': False, 'w': 280, 'h': 380, 'x': 100, 'y': 100, 'id': 7},
+        ], 'frontmost': '自动化指令'}
+        export_chats.uia.frontmost = lambda: '自动化指令'
+        export_chats.time.sleep = lambda seconds: None
+        export_chats.set_progress = lambda state, *a, **k: states.append(state)
+        export_chats.probe_window = lambda w, path: ocr([('扫码登录', 180, 120, 200, 30)])
+        export_chats.uia.click = lambda x, y, count=1: None
+        try:
+            result = export_chats.wait_for_login('wechat', 0.05, Path('/tmp'))
+        finally:
+            export_chats.UNATTENDED = old['unattended']
+            export_chats.MANUAL_LOGIN_GRACE = old['grace']
+            export_chats.uia.winlist = old['winlist']
+            export_chats.uia.frontmost = old['frontmost']
+            export_chats.uia.click = old['click']
+            export_chats.time.sleep = old['sleep']
+            export_chats.set_progress = old['progress']
+            export_chats.probe_window = old['probe']
+        self.assertEqual(result, (None, 'login-timeout'))
+        self.assertIn('login-manual', states)
+        self.assertNotIn('login', states[states.index('login-manual'):])
+
+    def test_unattended_login_clicks_in_background_before_manual(self):
+        """A clickable login button is pressed in the background first; the
+        foreground click is not used and the window is not raised."""
+        calls = {'background': 0, 'foreground': 0}
+        states = []
+        old = {
+            'unattended': export_chats.UNATTENDED,
+            'grace': export_chats.MANUAL_LOGIN_GRACE,
+            'winlist': export_chats.uia.winlist,
+            'bg_click': export_chats._background_login_click,
+            'click': export_chats.uia.click,
+            'sleep': export_chats.time.sleep,
+            'progress': export_chats.set_progress,
+            'probe': export_chats.probe_window,
+        }
+        export_chats.UNATTENDED = True
+        export_chats.MANUAL_LOGIN_GRACE = 0
+        export_chats.uia.winlist = lambda: {'windows': [
+            {'owner': 'QQ', 'onscreen': False, 'w': 400, 'h': 600, 'x': 100, 'y': 100, 'id': 8},
+        ], 'frontmost': '自动化指令'}
+        export_chats.time.sleep = lambda seconds: None
+        export_chats.set_progress = lambda state, *a, **k: states.append(state)
+        export_chats.probe_window = lambda w, path: ocr([('重新登录', 140, 400, 100, 30)])
+        def background(data, win):
+            calls['background'] += 1
+            return True
+        export_chats._background_login_click = background
+        export_chats.uia.click = lambda x, y, count=1: calls.__setitem__('foreground', calls['foreground'] + 1)
+        try:
+            result = export_chats.wait_for_login('qq', 0.05, Path('/tmp'))
+        finally:
+            export_chats.UNATTENDED = old['unattended']
+            export_chats.MANUAL_LOGIN_GRACE = old['grace']
+            export_chats.uia.winlist = old['winlist']
+            export_chats._background_login_click = old['bg_click']
+            export_chats.uia.click = old['click']
+            export_chats.time.sleep = old['sleep']
+            export_chats.set_progress = old['progress']
+            export_chats.probe_window = old['probe']
+        self.assertEqual(result, (None, 'login-timeout'))
+        self.assertGreaterEqual(calls['background'], 1)
+        self.assertEqual(calls['foreground'], 0)
+        self.assertIn('login-manual', states)
+
 
 if __name__ == '__main__':
     unittest.main()

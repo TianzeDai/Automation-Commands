@@ -19,10 +19,7 @@ private func scheduleReportMatches(_ item: ScheduleEntry, query: String) -> Bool
 }
 
 /// Every future report entry, sorted; no 19:00 today/tomorrow switch.
-private func overviewScheduleEntries(report: ScheduleReport?, query: String) -> [ScheduleEntry] {
-    guard let report else { return [] }
-    let all = (report.today ?? []) + (report.tomorrow ?? []) + (report.day_after ?? [])
-        + report.created + report.updated
+private func overviewScheduleEntries(all: [ScheduleEntry], query: String) -> [ScheduleEntry] {
     let now = Date()
     var seen = Set<String>()
     return all.filter { item in
@@ -79,10 +76,7 @@ private func overviewPresentationEntries(_ entries: [ScheduleEntry]) -> [Schedul
 
 /// Deadline-style rows due in the next three days.  A row can be included even
 /// when its start is already past, as long as the deadline itself is ahead.
-private func deadlineScheduleEntries(report: ScheduleReport?, query: String) -> [ScheduleEntry] {
-    guard let report else { return [] }
-    let all = (report.today ?? []) + (report.tomorrow ?? []) + (report.day_after ?? [])
-        + report.created + report.updated
+private func deadlineScheduleEntries(all: [ScheduleEntry], query: String) -> [ScheduleEntry] {
     let now = Date()
     let limit = now.addingTimeInterval(3 * 24 * 3600)
     var seen = Set<String>()
@@ -110,11 +104,11 @@ struct ScheduleReportMiddle: View {
     }
 
     private var overviewDisplayEntries: [ScheduleEntry] {
-        overviewPresentationEntries(overviewScheduleEntries(report: model.scheduleReport, query: query))
+        overviewPresentationEntries(overviewScheduleEntries(all: model.scheduleBoardEntries, query: query))
     }
 
     private var ddlEntries: [ScheduleEntry] {
-        deadlineScheduleEntries(report: model.scheduleReport, query: query)
+        deadlineScheduleEntries(all: model.scheduleBoardEntries, query: query)
     }
 
     private var pending: [ScheduleEntry] {
@@ -189,7 +183,7 @@ struct ScheduleReportContent: View {
     }
 
     private var overviewEntries: [ScheduleEntry] {
-        overviewScheduleEntries(report: model.scheduleReport, query: query)
+        overviewScheduleEntries(all: model.scheduleBoardEntries, query: query)
     }
 
     private var overviewDisplayEntries: [ScheduleEntry] {
@@ -197,7 +191,7 @@ struct ScheduleReportContent: View {
     }
 
     private var ddlEntries: [ScheduleEntry] {
-        deadlineScheduleEntries(report: model.scheduleReport, query: query)
+        deadlineScheduleEntries(all: model.scheduleBoardEntries, query: query)
     }
 
     private var pending: [ScheduleEntry] {

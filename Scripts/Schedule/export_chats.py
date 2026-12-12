@@ -21,6 +21,10 @@ DATE_RE = re.compile(r'(\d{1,2})/(\d{1,2})$')
 SKIP_KEYWORDS = []
 PROGRESS_PATH = None
 LOGIN_TIMEOUT = 120
+# 无人值守登录时，先在后景点登录键；这么多次/秒都点不成功才请 UI 把窗口提到前台。
+MANUAL_LOGIN_GRACE = 8
+# wait_for_login 是否请求过“手动登录”（之后需要收尾隐藏）。
+LOGIN_MANUAL_USED = False
 # 无人值守：截图/OCR 不激活窗口；点击和滚动通过后台事件注入完成，
 # 不改变 WindowServer 前台 App。下面的 begin_focus/end_focus 仅作为
 # 辅助工具缺失时的兼容回退。
@@ -67,7 +71,7 @@ LOGIN_TEXT_RE = re.compile(
 # phone confirmation, etc.). We only click an exact label, never a menu item.
 LOGIN_BUTTON_LABELS = {
     '登录', '登陆', '立即登录', '确认登录', '解锁', '进入微信', '进入企业微信',
-    '进入QQ', '进入 QQ', '进入',
+    '进入QQ', '进入 QQ', '进入', '重新登录', '重新登陆',
 }
 # Text that only exists after the chat list has rendered. Used for narrow
 # windows where the login panel and a resized chat window are hard to tell
@@ -330,14 +334,8 @@ def window_logged_in(app_key, data, win):
     return any(marker in ocr_text(data) for marker in CHAT_UI_MARKERS.get(app_key, ()))
 
 
-def click_login_button(data, win):
-    """Click an explicit login/enter button, at most once per probe.
-
-    Unattended runs never touch login UI: a click could make the app create and
-    order another window above the user's work.
-    """
-    if UNATTENDED:
-        return False
+def login_button_point(data, win):
+    """Return the screen point of an explicit login/enter button, if any."""
     scale = (data.get("width") or 0) / max(1, win.get("w", 0))
     if not scale or scale <= 0:
         scale = 2.0
@@ -346,9 +344,62 @@ def click_login_button(data, win):
         if label in LOGIN_BUTTON_LABELS:
             x = win["x"] + (line["x"] + line["w"] / 2) / scale
             y = win["y"] + (line["y"] + line["h"] / 2) / scale
-            uia.click(x, y, 1)
-            return True
-    return False
+            return x, y
+    return None
+
+
+def click_login_button(data, win):
+    """Click an explicit login/enter button, at most once per probe."""
+    point = login_button_point(data, win)
+    if point is None:
+        return False
+    uia.click(point[0], point[1], 1)
+    return True
+
+
+def _safe_login_click(app_key, data, win):
+    """Click a login button only while its window is the frontmost one.
+
+    `uia.click` posts a real click at screen coordinates, so if another app has
+    covered the login window the click would land on that app instead.
+    """
+    app = APPS[app_key]
+    if uia.frontmost() != app["owner"]:
+        return False
+    if not click_login_button(data, win):
+        return False
+    return True
+
+
+def _background_login_click(data, win):
+    """Click a login button inside the target window without activating it.
+
+    Unattended runs must keep every chat window in the background, so the
+    click is delivered straight to the target process/window through the same
+    bgclick transport that is used for reading chats.
+    """
+    if not _background_ready(win):
+        return False
+    point = login_button_point(data, win)
+    if point is None:
+        return False
+    pid, wid, frame = win["pid"], win["id"], _frame(win)
+    start_bg_session(pid, wid, frame)
+    try:
+        return uia.bg_click(pid, wid, point[0], point[1], frame)
+    finally:
+        stop_bg_session()
+
+
+def _try_login_click(app_key, data, win, manual):
+    """Choose the click transport.
+
+    Background while unattended (window stays behind everything); foreground
+    while the login window has been raised for the user to operate.
+    """
+    if UNATTENDED and not manual:
+        return _background_login_click(data, win)
+    return _safe_login_click(app_key, data, win)
 
 
 def probe_window(w, path):
@@ -363,21 +414,27 @@ def probe_window(w, path):
 
 
 def wait_for_login(app_key, timeout, outdir):
-    """Wait for the user to log in, and click a safe login button when present.
+    """Wait for login, trying a click-to-login before asking the user.
+
+    Background runs must never raise a chat window: a clickable login button is
+    pressed through the background transport first.  Only when no click can
+    finish the login (scan-code panel, phone confirmation, …) is the
+    ``login-manual`` state reported — the UI then raises the login window so the
+    user can act.  As soon as login completes the UI hides the app again and
+    extraction continues in the background.  If the user does nothing, the same
+    timeout as before applies and the next app is processed.
 
     Returns ``(window, "ok")`` once a usable chat window appears, otherwise
     ``(None, "login-timeout")`` or ``(None, "window-missing")``.
-
-    Outside unattended mode the login panel is brought to the front once, then
-    polled without stealing focus again, so the user can switch windows while
-    scanning the QR code.  In unattended mode nothing is ever activated or
-    clicked: only existing windows are inspected.  A closed app is not launched,
-    because the app itself may create and order a window.
     """
     app = APPS[app_key]
     owner = app["owner"]
+    global LOGIN_MANUAL_USED
+    LOGIN_MANUAL_USED = False
     deadline = time.time() + timeout
     clicked = 0
+    manual = False
+    panel_since = None
     if UNATTENDED:
         # Never touch the foreground. If neither a chat window nor a login
         # panel exists, there is nothing to inspect and launching the app
@@ -416,19 +473,36 @@ def wait_for_login(app_key, timeout, outdir):
             # keep polling instead of declaring success or failure.
             if data and data.get("lines") and window_logged_in(app_key, data, main):
                 return main, "ok"
+            # 会话过期时提示按钮画在聊天主窗口里：也按登录处理并点一次。
+            if data and is_login_panel(app_key, data, main):
+                saw_login_panel = True
+                if clicked < 2 and _try_login_click(app_key, data, main, manual):
+                    clicked += 1
+                    time.sleep(2.0 if UNATTENDED and not manual else 1.8)
         if panel and clicked < 2:
             data = probe_window(panel, outdir / app_key / "login_panel.png")
             if data and is_login_panel(app_key, data, panel):
                 saw_login_panel = True
-                # Unattended runs never interact with a login panel: clicking
-                # it could make the app create and order another window.
-                if not UNATTENDED and click_login_button(data, panel):
+                if _try_login_click(app_key, data, panel, manual):
                     clicked += 1
-                    time.sleep(1.8)
+                    time.sleep(2.0 if UNATTENDED and not manual else 1.8)
+        if saw_login_panel:
+            if panel_since is None:
+                panel_since = now
+            # 无人值守：后景点不到登录键（扫码面板），或点了两次都没登上，
+            # 才请 UI 把登录窗口提到前台交给用户。
+            if (not manual and UNATTENDED
+                    and (clicked >= 2 or now - panel_since >= MANUAL_LOGIN_GRACE)):
+                manual = True
+                LOGIN_MANUAL_USED = True
+                clicked = 0
+                set_progress("login-manual", app_key, app["name"], "",
+                             remaining=max(0, int(deadline - now)))
         if not saw_window and now > appear_deadline:
             return None, "window-missing"
         remaining = max(0, int(deadline - time.time()))
-        set_progress("login", app_key, app["name"], "", remaining=remaining)
+        set_progress("login-manual" if manual else "login", app_key, app["name"], "",
+                     remaining=remaining)
         time.sleep(1.8)
     return None, ("login-timeout" if saw_login_panel else "window-missing")
 
@@ -507,6 +581,46 @@ def _frame(win):
 def _background_ready(win):
     return UNATTENDED and uia.bg_available() and bool(win.get("pid"))
 
+def _scroll_stalled(frames, cutoff):
+    """True when a hidden scroll produced no movement but more is needed."""
+    if not frames:
+        return False
+    first = frames[0]
+    if not first.get("min_time"):
+        return False
+    try:
+        cutoff_iso = cutoff.isoformat() if hasattr(cutoff, "isoformat") else str(cutoff)
+    except Exception:
+        cutoff_iso = str(cutoff)
+    if first["min_time"] < cutoff_iso:
+        return False  # already reached the cutoff, no scrolling needed
+    return len(frames) == 1 or all(f.get("hash") == first.get("hash") for f in frames[1:])
+
+
+def _with_visible(app_key, action):
+    """Run one click/scroll with the window un-hidden but not activated.
+
+    Hidden windows receive no injected mouse events, so during a hidden
+    extraction each interaction briefly un-hides the app (never activates it,
+    so it stays behind the frontmost app), performs exactly that click/scroll,
+    then hides it again.  Screenshots and OCR between interactions are taken
+    while the app is hidden.
+    """
+    if not UNATTENDED:
+        return action()
+    was_hidden = uia.app_state(app_key) == "hidden"
+    if was_hidden:
+        uia.show_app(app_key)
+        time.sleep(0.25)
+    try:
+        return action()
+    finally:
+        if was_hidden:
+            try:
+                uia.hide_app(app_key)
+            except Exception:
+                pass
+
 
 def save_chat(app_key, index, row, wid, win, outdir, cutoff, max_scrolls):
     if _background_ready(win):
@@ -535,6 +649,7 @@ def _save_chat_active(app_key, index, row, wid, win, outdir, cutoff, max_scrolls
     click_x = win["x"] + row.get("x", win["w"] * 0.13) / win.get("scale", 2.0)
     click_y = win["y"] + row["y"] / (win.get("scale", 2.0))
     if background:
+        # 先完全隐藏着点：隐藏窗口如果能收到后台点击就完全不出现窗口。
         uia.bg_click(win["pid"], wid, click_x, click_y, _frame(win))
     else:
         uia.click(click_x, click_y, 1)
@@ -546,9 +661,10 @@ def _save_chat_active(app_key, index, row, wid, win, outdir, cutoff, max_scrolls
     title = visible_title(data, win) or row["name"]
     pane = [l for l in data.get("lines", []) if l["x"] > data.get("width", 0) * 0.30]
     if len("\n".join(l["text"] for l in pane).strip()) < 20:
-        # the app was still activating; click the row once more
+        # 内容没变化：隐藏状态下这次点击没生效，临时取消隐藏（不激活、
+        # 不抢前台）再点一次，然后立刻隐藏。
         if background:
-            uia.bg_click(win["pid"], wid, click_x, click_y, _frame(win))
+            _with_visible(app_key, lambda: uia.bg_click(win["pid"], wid, click_x, click_y, _frame(win)))
         else:
             uia.click(click_x, click_y, 1)
         time.sleep(2.0)
@@ -565,9 +681,17 @@ def _save_chat_active(app_key, index, row, wid, win, outdir, cutoff, max_scrolls
         y = win["y"] + win["h"] * 0.60
         xmin = data.get("width", 0) * 0.30
         if background:
-            scroll_chat.run(wid, str(chat_dir / "scroll"), cutoff.isoformat(), x=x, y=y, dy=450,
-                            max_scrolls=max_scrolls, xmin=xmin,
-                            scroll_fn=lambda: uia.bg_scroll(win["pid"], wid, x, y, _frame(win), -4, 1))
+            hidden_scroll = lambda: uia.bg_scroll(win["pid"], wid, x, y, _frame(win), -4, 1)
+            frames = scroll_chat.run(wid, str(chat_dir / "scroll"), cutoff.isoformat(),
+                                     x=x, y=y, dy=450, max_scrolls=max_scrolls,
+                                     xmin=xmin, scroll_fn=hidden_scroll)
+            if _scroll_stalled(frames, cutoff):
+                # 隐藏时滚轮没生效：临时取消隐藏（不激活、不抢前台）重滚。
+                visible_scroll = lambda: _with_visible(
+                    app_key, lambda: uia.bg_scroll(win["pid"], wid, x, y, _frame(win), -4, 1))
+                scroll_chat.run(wid, str(chat_dir / "scroll"), cutoff.isoformat(),
+                                x=x, y=y, dy=450, max_scrolls=max_scrolls,
+                                xmin=xmin, scroll_fn=visible_scroll)
         else:
             keep_going = (lambda: uia.idle_seconds() >= 1.0) if UNATTENDED else None
             scroll_chat.run(wid, str(chat_dir / "scroll"), cutoff.isoformat(), x=x, y=y, dy=450,
@@ -605,6 +729,7 @@ def _export_app(app_key, outdir, now, cutoff, max_chats, max_scrolls, dry, max_p
     (outdir / app_key).mkdir(parents=True, exist_ok=True)
     resume_owner = uia.frontmost() if UNATTENDED else ""
     login_focused = False
+    manual_login = False
 
     def restore_resume_owner():
         # 无人值守从不激活任何 App，因此也没有需要归还的焦点。
@@ -621,10 +746,14 @@ def _export_app(app_key, outdir, now, cutoff, max_chats, max_scrolls, dry, max_p
             print(f"[{app_key}] launching in background", flush=True)
             uia.open_background(APPS[app_key]["bundle"])
             # ~20s, in fixed steps so tests that stub sleep stay instant.
+            # 登录面板（微信/企业微信约 280pt 宽）比聊天主窗口小，等不到
+            # 400pt 的主窗口时也要立刻进入登录流程，别让用户干等 20 秒。
             for _ in range(33):
                 time.sleep(0.6)
                 w = background_window(app_key)
                 if w:
+                    break
+                if find_login_window(app_key, APPS[app_key]["owner"], onscreen_only=False):
                     break
     else:
         w = focus_app(app_key)
@@ -683,6 +812,7 @@ def _export_app(app_key, outdir, now, cutoff, max_chats, max_scrolls, dry, max_p
         # Leave the "login" state right away so the app can show that waiting
         # finished even if this app happens to have no recent chats.
         set_progress("app", app_key, app_name, "")
+        manual_login = LOGIN_MANUAL_USED
     if app_key == "wecom":
         # The WeCom window can open on the WorkBuddy/workbench page. Click the
         # left-side 消息 entry so the chat list is visible before OCR.
@@ -694,7 +824,7 @@ def _export_app(app_key, outdir, now, cutoff, max_chats, max_scrolls, dry, max_p
             if _background_ready(w):
                 start_bg_session(w["pid"], w["id"], _frame(w))
                 try:
-                    uia.bg_click(w["pid"], w["id"], click_x, click_y, _frame(w))
+                    _with_visible(app_key, lambda: uia.bg_click(w["pid"], w["id"], click_x, click_y, _frame(w)))
                     time.sleep(2.0)
                 finally:
                     stop_bg_session()
@@ -771,6 +901,7 @@ def _export_app(app_key, outdir, now, cutoff, max_chats, max_scrolls, dry, max_p
         if oldest < cutoff or rows_seen >= max_chats:
             break
         # Scroll the chat list toward older conversations and OCR the next page.
+        prev_digest = uia.digest(str(shot))
         if _background_ready(w):
             start_bg_session(w["pid"], w["id"], _frame(w))
             try:
@@ -788,10 +919,27 @@ def _export_app(app_key, outdir, now, cutoff, max_chats, max_scrolls, dry, max_p
                 end_focus(previous)
         time.sleep(0.9)
         if not uia.capture(w["id"], str(shot)): break
+        if _background_ready(w) and uia.digest(str(shot)) == prev_digest:
+            # 隐藏状态下的翻页没生效：短暂取消隐藏（不激活）重滚一次。
+            start_bg_session(w["pid"], w["id"], _frame(w))
+            try:
+                _with_visible(app_key, lambda: uia.bg_scroll(
+                    w["pid"], w["id"], w["x"] + w["w"] * 0.22,
+                    w["y"] + w["h"] * 0.50, _frame(w), -6, 1))
+            finally:
+                stop_bg_session()
+            time.sleep(0.9)
+            if not uia.capture(w["id"], str(shot)): break
         data = uia.ocr(str(shot))
     for p in (outdir / app_key).glob("window*"):
         if p.is_file(): p.unlink(missing_ok=True)
     restore_resume_owner()
+    if UNATTENDED and manual_login:
+        # 手动登录用于读取时窗口被临时放回后台可见，读完重新字面隐藏。
+        try:
+            uia.hide_app(app_key)
+        except Exception:
+            pass
     return {"app": APPS[app_key]["name"], "rows": rows_seen, "chats": results}
 
 
@@ -852,6 +1000,7 @@ def main():
         "cutoff": cutoff.isoformat(),
         "login_timeout": args.login_timeout,
         "login_failures": [],
+        "login_failure_keys": [],
         "unattended": args.unattended,
         "apps": {},
     }
@@ -881,6 +1030,7 @@ def main():
                 report["apps"][key] = result
                 if result.get("login_required"):
                     report["login_failures"].append(result.get("app") or APPS[key]["name"])
+                    report["login_failure_keys"].append(key)
             except Exception as exc:
                 print(f"[{key}] app extraction failed: {exc}", flush=True)
                 set_progress("error", key, APPS[key]["name"], str(exc)[:120])

@@ -149,8 +149,7 @@ struct RootView: View {
                 ToolbarSpacer(.flexible)
                 ToolbarItem(placement: .primaryAction) {
                     Button {
-                        model.reloadScheduleReport()
-                        model.reloadUpcomingExams()
+                        model.refreshScheduleBoard()
                     } label: {
                         Label("刷新日程看板", systemImage: "arrow.clockwise")
                             .labelStyle(.iconOnly)
@@ -168,7 +167,7 @@ struct RootView: View {
     /// 日程看板右栏：系统搜索框和工具栏分隔线都由 SwiftUI 原生绘制。
     private var scheduleReportDetail: some View {
         Group {
-            if model.scheduleReport != nil {
+            if model.scheduleReport != nil || !model.liveScheduleEntries.isEmpty {
                 ScheduleReportContent()
             } else {
                 ContentUnavailableView(
@@ -187,8 +186,7 @@ struct RootView: View {
             enabled: model.scheduleReportCategory != "advice",
             text: $model.searchText))
         .task {
-            model.reloadScheduleReport()
-            model.reloadUpcomingExams()
+            model.refreshScheduleBoard()
         }
     }
 

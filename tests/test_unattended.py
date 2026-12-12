@@ -129,13 +129,19 @@ class UnattendedTest(unittest.TestCase):
         self.assertIsNone(win)
         self.assertEqual(reason, 'window-missing')
 
-    def test_login_button_is_never_clicked_in_unattended_mode(self):
-        export_chats.uia.click = lambda *a, **k: (_ for _ in ()).throw(AssertionError('must not click login'))
-        export_chats.uia.bg_click = lambda *a, **k: (_ for _ in ()).throw(AssertionError('must not click login'))
-        win = {'owner': '微信', 'pid': 42, 'id': 7, 'x': 100, 'y': 100, 'w': 280, 'h': 380}
-        data = {'width': 560, 'height': 760, 'lines': [
+    def test_login_button_click_uses_background_transport_in_unattended_mode(self):
+        """无人值守允许点登录键，但必须走后台注入，不能有前台点击、不能抬窗。"""
+        calls = []
+        export_chats.uia.click = lambda *a, **k: (_ for _ in ()).throw(AssertionError('must not click globally'))
+        export_chats.uia.bg_available = lambda: True
+        export_chats.uia.bg_begin = lambda pid, wid, frame: calls.append(('begin', pid))
+        export_chats.uia.bg_click = lambda pid, wid, x, y, frame: calls.append(('click', pid)) or True
+        export_chats.uia.bg_end = lambda pid, wid, frame: calls.append(('end', pid))
+        win = {'owner': 'QQ', 'pid': 42, 'id': 7, 'x': 100, 'y': 100, 'w': 400, 'h': 600}
+        data = {'width': 800, 'height': 1200, 'lines': [
             {'text': '登录', 'x': 120, 'y': 620, 'w': 80, 'h': 40}]}
-        self.assertFalse(export_chats.click_login_button(data, win))
+        self.assertTrue(export_chats._background_login_click(data, win))
+        self.assertEqual([c[0] for c in calls], ['begin', 'click', 'end'])
 
     def test_wait_for_login_reads_panel_without_clicking_in_unattended_mode(self):
         panel = {'owner': '微信', 'pid': 42, 'id': 7, 'x': 100, 'y': 100, 'w': 280, 'h': 380, 'onscreen': False}

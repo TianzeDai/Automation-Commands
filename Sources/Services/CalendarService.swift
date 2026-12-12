@@ -37,12 +37,30 @@ final class CalendarService {
     private var requestRetryCount = 0
     private var authorized = false
     private var started = false
+    private var storeObserver: NSObjectProtocol?
+    private var lastStoreChangeAt = Date.distantPast
+
+    /// 系统日历被改动（App 内写入、用户在“日历”里编辑）时回调。
+    /// 日程看板据此立即重新读取日历，不必等用户去点刷新键。
+    /// 回调在主线程触发。
+    var onStoreChanged: (() -> Void)?
 
     private init() {}
 
     func start() {
         guard !started else { return }
         started = true
+        storeObserver = NotificationCenter.default.addObserver(
+            forName: .EKEventStoreChanged,
+            object: store,
+            queue: .main) { [weak self] _ in
+                guard let self else { return }
+                // 一次保存往往会连着发出多条通知，合并成一次刷新。
+                let now = Date()
+                guard now.timeIntervalSince(self.lastStoreChangeAt) > 0.4 else { return }
+                self.lastStoreChangeAt = now
+                self.onStoreChanged?()
+            }
         if #available(macOS 14.0, *) {
             authorized = EKEventStore.authorizationStatus(for: .event) == .fullAccess
         } else {
