@@ -425,6 +425,13 @@ struct AutomationSettingsPane: View {
                     .frame(width: 420)
             }
             SettingsDivider()
+            SettingsRow(String(localized: "考试页面网址"),
+                        subtitle: String(localized: "AI 识别开启时，勾选“录入考试”会读取这个页面；留空则和课表页共用。")) {
+                TextField("https://…", text: $model.courseImportExamURL)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 420)
+            }
+            SettingsDivider()
             SettingsRow(String(localized: "AI 识别网页"),
                         subtitle: String(localized: "用隐藏浏览器读取页面，再由 AI 提取任意格式的课表；关闭则走教务系统接口。")) {
                 Toggle("", isOn: $model.courseImportUseAI)

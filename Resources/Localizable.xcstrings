@@ -833,6 +833,22 @@
         }
       }
     },
+    "AI 识别开启时，勾选“录入考试”会读取这个页面；留空则和课表页共用。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "When AI recognition is on, “Import exams” reads this page. Leave empty to use the timetable page."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AI 识别开启时，勾选“录入考试”会读取这个页面；留空则和课表页共用。"
+          }
+        }
+      }
+    },
     "AI 识别网页": {
       "localizations": {
         "en": {
@@ -2285,6 +2301,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "刷新页面确认完成标记"
+          }
+        }
+      }
+    },
+    "勾选“录入考试”时读取这个页面；留空则和课表页共用。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Read when “Import exams” is on. Leave empty to use the timetable page."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "勾选“录入考试”时读取这个页面；留空则和课表页共用。"
           }
         }
       }
@@ -6993,6 +7025,22 @@
         }
       }
     },
+    "正在读取考试网页…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reading exam page…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在读取考试网页…"
+          }
+        }
+      }
+    },
     "正在读取课表网页…": {
       "localizations": {
         "en": {
@@ -8897,6 +8945,22 @@
         }
       }
     },
+    "考试页面网址": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Exam page URL"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "考试页面网址"
+          }
+        }
+      }
+    },
     "考试：%@%@": {
       "localizations": {
         "en": {
@@ -9629,6 +9693,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "请先在设置里填写你所在学校的课表页面网址。"
+          }
+        }
+      }
+    },
+    "请先在设置里填写有效的考试页面网址。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter a valid exam page URL in Settings first."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请先在设置里填写有效的考试页面网址。"
           }
         }
       }

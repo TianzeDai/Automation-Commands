@@ -138,6 +138,10 @@ final class AppModel: ObservableObject {
     @Published var courseImportWeekStart = "" {
         didSet { defaults.set(courseImportWeekStart, forKey: "native_courseImportWeekStart") }
     }
+    /// 勾选“录入考试”时读取的考试页；留空则和课表页共用。
+    @Published var courseImportExamURL = "" {
+        didSet { defaults.set(courseImportExamURL, forKey: "native_courseImportExamURL") }
+    }
     @Published var courseImportTaskOrder: [String] = ["schedule", "exam", "auto", "time"] {
         didSet { defaults.set(courseImportTaskOrder, forKey: "native_courseImportTaskOrder") }
     }
@@ -457,6 +461,7 @@ final class AppModel: ObservableObject {
             courseImportUseAI = defaults.bool(forKey: "native_courseImportUseAI")
         }
         courseImportWeekStart = defaults.string(forKey: "native_courseImportWeekStart") ?? ""
+        courseImportExamURL = defaults.string(forKey: "native_courseImportExamURL") ?? ""
         courseImportLastWeek = defaults.string(forKey: "native_courseImportLastWeek") ?? ""
         courseImportTaskOrder = Self.normalizeOrder(
             defaults.stringArray(forKey: "native_courseImportTaskOrder"),
@@ -3243,17 +3248,29 @@ final class AppModel: ObservableObject {
         let scope = courseImportScope.rawValue
         let useAI = courseImportUseAI
         let weekStart = courseImportWeekStart.trimmingCharacters(in: .whitespacesAndNewlines)
+        let examURLString = courseImportExamURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveExamURL = examURLString.isEmpty ? configuredURL : examURLString
 
         if useAI {
             guard hasDeepSeekKey else {
                 rejectCourseImport(String(localized: "AI 识别需要 DeepSeek API key，请先在“设置 → AI”中配置，或关闭“AI 识别网页”。"))
                 return
             }
-            guard !configuredURL.isEmpty,
-                  let url = URL(string: configuredURL),
-                  url.scheme == "http" || url.scheme == "https" else {
-                rejectCourseImport(String(localized: "请先在设置里填写有效的课表页面网址。"))
-                return
+            if doSchedule {
+                guard !configuredURL.isEmpty,
+                      let url = URL(string: configuredURL),
+                      url.scheme == "http" || url.scheme == "https" else {
+                    rejectCourseImport(String(localized: "请先在设置里填写有效的课表页面网址。"))
+                    return
+                }
+            }
+            if doExam {
+                guard !effectiveExamURL.isEmpty,
+                      let url = URL(string: effectiveExamURL),
+                      url.scheme == "http" || url.scheme == "https" else {
+                    rejectCourseImport(String(localized: "请先在设置里填写有效的考试页面网址。"))
+                    return
+                }
             }
         }
         guard let script = PythonRuntime.script("course_importer.py", in: "CourseImport") else {
@@ -3273,32 +3290,23 @@ final class AppModel: ObservableObject {
         courseImportPhase = "fetch"
         courseImportStageStartedAt = Date()
         courseImportMessage = useAI
-            ? String(localized: "正在读取课表网页…")
+            ? (doSchedule ? String(localized: "正在读取课表网页…") : String(localized: "正在读取考试网页…"))
             : String(format: String(localized: "正在查询%@…"), courseImportContentSummary)
         logEvent(String(localized: "课程录入开始"))
 
-        if useAI, let url = URL(string: configuredURL) {
-            let reader = CoursePageReader()
-            coursePageReader = reader
-            reader.read(url: url) { [weak self] result in
+        if useAI {
+            let courseURL = URL(string: configuredURL)
+            let examURL = URL(string: effectiveExamURL)
+            readCoursePages(courseURL: courseURL, examURL: examURL,
+                            doSchedule: doSchedule, doExam: doExam) { [weak self] result in
                 guard let self else { return }
-                self.coursePageReader = nil
                 guard !self.courseImportCancelled else { return }
                 switch result {
                 case .failure(let error):
                     self.finishCourseImportBeforeStart(error.localizedDescription)
-                case .success(let page):
-                    let pagePath = NSTemporaryDirectory() + "al_course_page.json"
-                    do {
-                        let data = try JSONSerialization.data(withJSONObject: page, options: [])
-                        try data.write(to: URL(fileURLWithPath: pagePath), options: .atomic)
-                    } catch {
-                        self.finishCourseImportBeforeStart(String(localized: "保存网页内容失败。"))
-                        return
-                    }
+                case .success(let paths):
                     self.courseImportMessage = String(localized: "正在用 AI 识别课表…")
-                    // 不要在这里重置阶段开始时间：页面读取已经占用了第一段进度，
-                    // 重置会让进度条从 50% 退回 0。
+                    // 不要在这里重置阶段开始时间：页面读取已经占用了第一段进度。
                     self.runCourseImportScript(script: script,
                                                doSchedule: doSchedule,
                                                doExam: doExam,
@@ -3306,7 +3314,8 @@ final class AppModel: ObservableObject {
                                                cookieHeader: cookieHeader,
                                                scope: scope,
                                                weekStart: weekStart,
-                                               pageJSON: pagePath)
+                                               pageJSON: paths.0,
+                                               examPageJSON: paths.1)
                 }
             }
             return
@@ -3319,7 +3328,89 @@ final class AppModel: ObservableObject {
                               cookieHeader: cookieHeader,
                               scope: scope,
                               weekStart: weekStart,
-                              pageJSON: nil)
+                              pageJSON: nil,
+                              examPageJSON: nil)
+    }
+
+    /// 依次读取课表页和考试页；考试页与课表页相同时直接复用同一份内容。
+    private func readCoursePages(courseURL: URL?, examURL: URL?,
+                                 doSchedule: Bool, doExam: Bool,
+                                 completion: @escaping (Result<(String?, String?), Error>) -> Void) {
+        var coursePagePath: String?
+        var examPagePath: String?
+
+        func writePage(_ page: [String: Any], name: String) throws -> String {
+            let path = NSTemporaryDirectory() + name
+            let data = try JSONSerialization.data(withJSONObject: page, options: [])
+            try data.write(to: URL(fileURLWithPath: path), options: .atomic)
+            return path
+        }
+
+        func readExamPage() {
+            guard doExam else {
+                completion(.success((coursePagePath, examPagePath)))
+                return
+            }
+            guard let examURL else {
+                completion(.failure(CoursePageReader.ReaderError.invalidURL))
+                return
+            }
+            if doSchedule, examURL == courseURL, let coursePagePath {
+                examPagePath = coursePagePath
+                completion(.success((coursePagePath, examPagePath)))
+                return
+            }
+            self.courseImportMessage = String(localized: "正在读取考试网页…")
+            let reader = CoursePageReader()
+            coursePageReader = reader
+            reader.read(url: examURL) { [weak self] result in
+                guard let self else { return }
+                self.coursePageReader = nil
+                guard !self.courseImportCancelled else { return }
+                switch result {
+                case .failure(let error):
+                    completion(.failure(error))
+                case .success(let page):
+                    do {
+                        examPagePath = try writePage(page, name: "al_exam_page.json")
+                        completion(.success((coursePagePath, examPagePath)))
+                    } catch {
+                        completion(.failure(error))
+                    }
+                }
+            }
+        }
+
+        func readCoursePage() {
+            guard doSchedule else {
+                readExamPage()
+                return
+            }
+            guard let courseURL else {
+                completion(.failure(CoursePageReader.ReaderError.invalidURL))
+                return
+            }
+            let reader = CoursePageReader()
+            coursePageReader = reader
+            reader.read(url: courseURL) { [weak self] result in
+                guard let self else { return }
+                self.coursePageReader = nil
+                guard !self.courseImportCancelled else { return }
+                switch result {
+                case .failure(let error):
+                    completion(.failure(error))
+                case .success(let page):
+                    do {
+                        coursePagePath = try writePage(page, name: "al_course_page.json")
+                        readExamPage()
+                    } catch {
+                        completion(.failure(error))
+                    }
+                }
+            }
+        }
+
+        readCoursePage()
     }
 
     /// 运行前的失败必须可见：课程录入页常驻提示 + 系统通知 + 运行记录。
@@ -3347,7 +3438,8 @@ final class AppModel: ObservableObject {
                                        cookieHeader: String,
                                        scope: String,
                                        weekStart: String,
-                                       pageJSON: String?) {
+                                       pageJSON: String?,
+                                       examPageJSON: String?) {
         let fm = FileManager.default
         let resultPath = NSTemporaryDirectory() + "al_course_import_result.json"
         try? fm.removeItem(atPath: resultPath)
@@ -3362,6 +3454,7 @@ final class AppModel: ObservableObject {
             var arguments = [script.path, "--result", resultPath, "--scope", scope, "--progress", courseProgressPath]
             if !weekStart.isEmpty { arguments += ["--week-start", weekStart] }
             if let pageJSON { arguments += ["--page-json", pageJSON] }
+            if let examPageJSON { arguments += ["--exam-page-json", examPageJSON] }
             if !doSchedule { arguments.append("--no-schedule") }
             if !doExam { arguments.append("--no-exam") }
             p.arguments = arguments
@@ -3400,6 +3493,7 @@ final class AppModel: ObservableObject {
                     }
                     try? FileManager.default.removeItem(atPath: resultPath)
                     if let pageJSON { try? FileManager.default.removeItem(atPath: pageJSON) }
+                    if let examPageJSON { try? FileManager.default.removeItem(atPath: examPageJSON) }
                     }
                 }
             } catch {
@@ -3419,6 +3513,7 @@ final class AppModel: ObservableObject {
                     self.logEvent(String(format: String(localized: "课程录入失败：%@"), error.localizedDescription))
                     AutomationNotifier.shared.showCourseImportFailure(error.localizedDescription)
                     if let pageJSON { try? FileManager.default.removeItem(atPath: pageJSON) }
+                    if let examPageJSON { try? FileManager.default.removeItem(atPath: examPageJSON) }
                     }
                 }
             }

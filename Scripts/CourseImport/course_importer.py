@@ -993,7 +993,7 @@ def parse_structured_api(api_entries, now=None):
     return None
 
 
-def extract_timetable_with_ai(page, want_exams=True, now=None):
+def extract_timetable_with_ai(page, want_exams=True, want_courses=True, now=None):
     key = read_deepseek_key()
     if not key:
         raise RuntimeError("还没有配置 DeepSeek API key，请在设置里填写，或关闭“AI 识别网页”。")
@@ -1017,14 +1017,20 @@ def extract_timetable_with_ai(page, want_exams=True, now=None):
     tables = tables[:MAX_TABLE_CHARS]
     text = text[:MAX_TEXT_CHARS]
     api = api[:MAX_API_CHARS]
+    goal = "课程表和考试安排" if want_courses and want_exams else ("考试安排" if want_exams else "课程表")
+    extra = ""
+    if not want_courses:
+        extra += "\n只提取考试安排，courses 必须返回空数组。"
+    if not want_exams:
+        extra += "\nexams 必须返回空数组。"
     prompt = (
-        "请从这个网页中提取课程表%s。\n"
+        "请从这个网页中提取%s。%s\n"
         "页面 URL：%s\n最终 URL：%s\n标题：%s\n\n"
         "【接口返回的课程 JSON，最可靠，优先依据】\n%s\n\n"
         "【课程单元格，其次】\n%s\n\n"
         "【网页表格】\n%s\n\n【网页可见文字】\n%s\n"
     ) % (
-        "和考试安排" if want_exams else "",
+        goal, extra,
         str(page.get("url") or ""),
         str(page.get("final_url") or page.get("url") or ""),
         str(page.get("title") or ""),
@@ -1041,33 +1047,71 @@ def extract_timetable_with_ai(page, want_exams=True, now=None):
     result = normalize_ai_payload(payload, now)
     if not want_exams:
         result["exams"] = []
+    if not want_courses:
+        result["courses"] = []
     return result
 
 
 def run_ai_page_import(args, now, progress, result):
-    page = load_page_json(args.page_json)
+    do_schedule = not args.no_schedule
+    do_exam = not args.no_exam
+    if not do_schedule and not do_exam:
+        raise RuntimeError("课表和考试至少选择一项")
+
+    course_page = load_page_json(args.page_json) if args.page_json else None
+    exam_page = load_page_json(args.exam_page_json) if args.exam_page_json else None
+    if do_schedule and course_page is None:
+        raise RuntimeError("没有收到课表页面内容。")
+    if do_exam and exam_page is None and course_page is None:
+        raise RuntimeError("没有收到考试页面内容。")
+
+    same_page = False
+    if args.page_json and args.exam_page_json:
+        try:
+            same_page = Path(args.page_json).resolve() == Path(args.exam_page_json).resolve()
+        except Exception:
+            same_page = False
+    separate_exam_page = bool(exam_page is not None and not same_page)
+
     progress("fetch")
     source_note = "AI 网页识别"
-    ai = parse_structured_api(page.get("api") or [], now)
-    if ai:
-        source_note = "AI 网页识别 · 课程接口"
-    else:
-        ai = extract_timetable_with_ai(page, want_exams=not args.no_exam, now=now)
+    course_ai = None
+    course_ai_from_api = False
+    if do_schedule:
+        course_ai = parse_structured_api(course_page.get("api") or [], now)
+        if course_ai:
+            course_ai_from_api = True
+            source_note = "AI 网页识别 · 课程接口"
+        else:
+            course_ai = extract_timetable_with_ai(
+                course_page,
+                want_exams=do_exam and not separate_exam_page,
+                want_courses=True,
+                now=now)
+
+    exams = []
+    if do_exam:
+        if separate_exam_page:
+            exam_ai = extract_timetable_with_ai(exam_page, want_exams=True, want_courses=False, now=now)
+            exams = exam_ai["exams"]
+            source_note += " · 考试页"
+        elif course_ai is not None:
+            # 没有单独考试页时沿用课表页的考试信息；结构化课程接口本身没有考试，
+            # 不再为此额外调用一次 AI。
+            exams = course_ai.get("exams") or []
+
     year_label, marker, default_start, default_xnm, default_xqm = semester(now)
     xnm = args.xnm or default_xnm
     xqm = args.xqm or default_xqm
-    week_start = ai["week_start"] or default_start
+    week_start = (course_ai or {}).get("week_start") or default_start
     if args.week_start:
         try:
             week_start = dt.date.fromisoformat(args.week_start)
         except Exception:
             pass
-    do_schedule = not args.no_schedule
-    do_exam = not args.no_exam
-    if not do_schedule and not do_exam:
-        raise RuntimeError("课表和考试至少选择一项")
+
     if do_schedule:
-        courses = ai["courses"]
+        courses = course_ai["courses"]
         if not courses:
             raise RuntimeError("AI 没有从网页中识别出可用课程；请确认页面是课表页并已登录，或关闭“AI 识别网页”。")
         path = ACADEMIC / f"{year_label}-课表{marker}.json"
@@ -1075,24 +1119,25 @@ def run_ai_page_import(args, now, progress, result):
         path.write_text(json.dumps({
             "semester": year_label, "marker": marker,
             "week_start": iso(dt.datetime.combine(week_start, dt.time())),
-            "courses": courses, "source": "ai", "notes": ai["notes"],
-            "period_times": {str(k): list(v) for k, v in (ai.get("period_times") or {}).items()},
+            "courses": courses, "source": "ai", "notes": course_ai["notes"],
+            "period_times": {str(k): list(v) for k, v in (course_ai.get("period_times") or {}).items()},
         }, ensure_ascii=False, indent=2), encoding="utf-8")
         result["schedule_file"] = str(path)
         progress("calendar")
         added, skipped, _, _, _ = add_courses(courses, now, week_start, args.scope,
-                                              period_map=ai.get("period_times"))
+                                              period_map=course_ai.get("period_times"))
         result["course_added"] = added
         result["course_skipped"] = skipped
-        log(f"AI 课表：新增 {added}，跳过 {skipped}，本周第 {((now.date()-week_start).days//7)+1} 周")
+        log(f"课表：写入 {added} 项，未变化 {skipped} 项，本周第 {((now.date()-week_start).days//7)+1} 周")
+
     if do_exam:
-        exams = ai["exams"]
         progress("calendar")
         ea, eu, elist = add_exams(exams, now, now + dt.timedelta(days=120), source="AI 网页识别")
         result["exam_added"] = ea
         result["exam_updated"] = eu
         result["exams"] = elist
-        log(f"AI 考试：新增 {ea}，更新 {eu}")
+        log(f"考试：写入 {ea} 项，更新 {eu} 项")
+
     result["ok"] = True
     result["message"] = "处理完成（%s）" % source_note
 
@@ -1108,7 +1153,9 @@ def main():
     ap.add_argument("--progress", default="")
     ap.add_argument("--scope", default="threeWeeks")
     ap.add_argument("--page-json", default="",
-                    help="应用内隐藏浏览器抓取的网页内容 JSON；提供时使用 AI 识别")
+                    help="应用内隐藏浏览器抓取的课表网页内容 JSON")
+    ap.add_argument("--exam-page-json", default="",
+                    help="应用内隐藏浏览器抓取的考试网页内容 JSON")
     args = ap.parse_args()
     def progress(phase):
         if not args.progress:
@@ -1122,7 +1169,7 @@ def main():
     result = {"ok": False, "course_added": 0, "course_skipped": 0,
               "exam_added": 0, "exam_updated": 0, "exams": [], "message": "", "schedule_file": ""}
     try:
-        if args.page_json:
+        if args.page_json or args.exam_page_json:
             run_ai_page_import(args, now, progress, result)
             Path(args.result).write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
             print(json.dumps(result, ensure_ascii=False, indent=2))

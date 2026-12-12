@@ -69,6 +69,67 @@ class NormalizeTest(unittest.TestCase):
         self.assertEqual(math['weeks'], [(1, 1, ''), (2, 2, '')])
         self.assertEqual(math['periods'], [1, 2])
 
+    def test_exam_only_prompt(self):
+        captured = {}
+        original_key = course_importer.read_deepseek_key
+        original_call = course_importer.call_deepseek
+        course_importer.read_deepseek_key = lambda: 'test-key'
+        def fake_call(key, prompt):
+            captured['prompt'] = prompt
+            return json.dumps({'ok': True, 'courses': [], 'exams': []})
+        course_importer.call_deepseek = fake_call
+        try:
+            result = course_importer.extract_timetable_with_ai(
+                {'url': 'https://example.edu/exams', 'text': '考试安排'}, want_exams=True, want_courses=False)
+        finally:
+            course_importer.read_deepseek_key = original_key
+            course_importer.call_deepseek = original_call
+        self.assertIn('只提取考试', captured['prompt'])
+        self.assertEqual(result['courses'], [])
+
+    def test_run_ai_page_import_with_exam_page(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            args = type('Args', (), {
+                'page_json': '/tmp/course.json', 'exam_page_json': '/tmp/exam.json',
+                'no_schedule': False, 'no_exam': False,
+                'xnm': '', 'xqm': '', 'week_start': '', 'scope': 'threeWeeks',
+            })()
+            result = {'ok': False, 'course_added': 0, 'course_skipped': 0,
+                      'exam_added': 0, 'exam_updated': 0, 'exams': [],
+                      'message': '', 'schedule_file': ''}
+            added_exams = []
+            original = (course_importer.load_page_json, course_importer.parse_structured_api,
+                        course_importer.extract_timetable_with_ai, course_importer.add_courses,
+                        course_importer.add_exams, course_importer.ACADEMIC)
+            course_importer.load_page_json = lambda path: {'text': 'course' if path.endswith('course.json') else 'exam'}
+            course_importer.parse_structured_api = lambda api, now=None: None
+            def fake_extract(page, want_exams=True, want_courses=True, now=None):
+                if want_courses:
+                    return {'week_start': dt.date(2026, 8, 31),
+                            'courses': [{'name': '课程A', 'weekday': 1, 'periods': [1, 2],
+                                         'weeks': [(1, 1, '')]}],
+                            'exams': [], 'period_times': {}, 'skipped': 0, 'notes': ''}
+                return {'week_start': None, 'courses': [],
+                        'exams': [{'course': '课程A', 'name': '期末考试',
+                                   'start': dt.datetime(2026, 12, 20, 9, 0),
+                                   'end': dt.datetime(2026, 12, 20, 11, 0),
+                                   'location': '', 'seat': '', 'teacher': ''}],
+                        'period_times': {}, 'skipped': 0, 'notes': ''}
+            course_importer.extract_timetable_with_ai = fake_extract
+            course_importer.add_courses = lambda courses, now, week_start, scope, period_map=None: (1, 0, now.date(), now.date(), 1)
+            course_importer.add_exams = lambda exams, now, end, source=None: (added_exams.append(exams) or (len(exams), 0, []))
+            course_importer.ACADEMIC = Path(tmp)
+            try:
+                course_importer.run_ai_page_import(args, dt.datetime(2026, 9, 1, 12, 0),
+                                                   lambda phase: None, result)
+            finally:
+                (course_importer.load_page_json, course_importer.parse_structured_api,
+                 course_importer.extract_timetable_with_ai, course_importer.add_courses,
+                 course_importer.add_exams, course_importer.ACADEMIC) = original
+            self.assertTrue(result['ok'])
+            self.assertEqual(result['exam_added'], 1)
+            self.assertEqual(added_exams[0][0]['name'], '期末考试')
+
     def test_purge_owned_course_events(self):
         events = [
             {'summary': '课程A（1-2节）', 'start': '2026-12-14T08:00:00',
@@ -138,7 +199,7 @@ class PageImportFlowTest(unittest.TestCase):
         }
         with tempfile.TemporaryDirectory() as tmp:
             args = type('Args', (), {
-                'page_json': '/tmp/not-used.json', 'no_schedule': False, 'no_exam': False,
+                'page_json': '/tmp/not-used.json', 'exam_page_json': '', 'no_schedule': False, 'no_exam': False,
                 'xnm': '', 'xqm': '', 'week_start': '', 'scope': 'threeWeeks',
             })()
             result = {'ok': False, 'course_added': 0, 'course_skipped': 0,
@@ -148,7 +209,7 @@ class PageImportFlowTest(unittest.TestCase):
                         course_importer.add_courses, course_importer.add_exams,
                         course_importer.ACADEMIC)
             course_importer.load_page_json = lambda path: {'text': 'timetable'}
-            course_importer.extract_timetable_with_ai = lambda page, want_exams=True, now=None: payload
+            course_importer.extract_timetable_with_ai = lambda page, want_exams=True, want_courses=True, now=None: payload
             course_importer.add_courses = lambda courses, now, week_start, scope, period_map=None: (1, 0, now.date(), now.date(), 1)
             course_importer.add_exams = lambda exams, now, end, source=None: (0, 0, [])
             course_importer.ACADEMIC = Path(tmp)
