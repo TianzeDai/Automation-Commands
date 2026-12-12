@@ -303,6 +303,18 @@ final class CalendarService {
                 return CalendarResult(id: command.id, ok: false, output: "", error: String(format: String(localized: "写入日历失败：%@"), error.localizedDescription))
             }
 
+        case "delete":
+            guard let uid = command.args.first,
+                  let event = store.event(withIdentifier: uid) else {
+                return CalendarResult(id: command.id, ok: false, output: "", error: String(localized: "找不到日程"))
+            }
+            do {
+                try store.remove(event, span: .thisEvent, commit: true)
+                return CalendarResult(id: command.id, ok: true, output: uid, error: nil)
+            } catch {
+                return CalendarResult(id: command.id, ok: false, output: "", error: String(format: String(localized: "删除日历失败：%@"), error.localizedDescription))
+            }
+
         case "update":
             guard command.args.count >= 3, let event = store.event(withIdentifier: command.args[0]) else {
                 return CalendarResult(id: command.id, ok: false, output: "", error: String(localized: "找不到日程"))

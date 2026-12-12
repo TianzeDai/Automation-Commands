@@ -285,6 +285,8 @@ def calendar_helper(name, *args):
         op = "add"
     elif name == "cal_update_label.applescript":
         op = "update"
+    elif name == "__delete__":
+        op = "delete"
     if op is None:
         raise RuntimeError("不支持的日历操作")
     import uuid
@@ -333,6 +335,10 @@ def update_label(uid, summary, notes):
     return calendar_helper("cal_update_label.applescript", CAL, uid, summary, notes)
 
 
+def delete_event(uid):
+    return calendar_helper("__delete__", uid)
+
+
 def normalized(s):
     return re.sub(r'\s+', '', s or "").lower()
 
@@ -355,6 +361,39 @@ def period_time(run, mapping=None):
     pair_start = run[0] if run[0] % 2 == 1 else run[0] - 1
     pair_end = run[1] if run[1] % 2 == 0 else run[1] + 1
     return PERIOD_START.get(pair_start), PERIOD_END.get(pair_end)
+
+
+def purge_owned_course_events(events, start, end):
+    """Remove this app's previously written course blocks before re-importing.
+
+    Old runs may have written events with wrong weekdays/weeks. They carry the
+    notes signature "周次：…第N周上课。"; deleting them inside the new horizon
+    makes the import idempotent instead of leaving stale weekend classes.
+    """
+    if isinstance(start, dt.date) and not isinstance(start, dt.datetime):
+        start = dt.datetime.combine(start, dt.time.min)
+    if isinstance(end, dt.date) and not isinstance(end, dt.datetime):
+        end = dt.datetime.combine(end, dt.time.max)
+    kept, removed = [], []
+    for ev in events:
+        try:
+            day = dt.datetime.fromisoformat(ev.get("start") or "")
+        except Exception:
+            day = None
+        summary = ev.get("summary") or ""
+        notes = ev.get("description") or ""
+        owned = ("周次：" in notes and "周上课" in notes
+                 and (re.search(r'（\d{1,2}-\d{1,2}节）', summary)
+                      or re.search(r'（\d{2}:\d{2}-\d{2}:\d{2}）', summary)))
+        if owned and day and start <= day <= end:
+            try:
+                delete_event(ev["uid"])
+                removed.append(ev)
+                continue
+            except Exception:
+                pass
+        kept.append(ev)
+    return kept, removed
 
 
 def course_slot(course):
@@ -406,6 +445,7 @@ def add_courses(courses, now, week_start, scope="threeWeeks", period_map=None):
     target_start = now.date()
     target_end = horizon.date()
     existing = calendar_events(now - dt.timedelta(days=1), target_end + dt.timedelta(days=2))
+    existing, _ = purge_owned_course_events(existing, now, target_end + dt.timedelta(days=2))
     existing_keys = set()
     for ev in existing:
         try:

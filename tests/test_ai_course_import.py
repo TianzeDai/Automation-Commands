@@ -69,6 +69,24 @@ class NormalizeTest(unittest.TestCase):
         self.assertEqual(math['weeks'], [(1, 1, ''), (2, 2, '')])
         self.assertEqual(math['periods'], [1, 2])
 
+    def test_purge_owned_course_events(self):
+        events = [
+            {'summary': '课程A（1-2节）', 'start': '2026-12-14T08:00:00',
+             'description': '教师：张三。周次：1-2周。第1周上课。', 'uid': 'a', 'calendar': '课程与考试'},
+            {'summary': '用户活动', 'start': '2026-12-14T09:00:00',
+             'description': '', 'uid': 'b', 'calendar': '个人'},
+        ]
+        deleted = []
+        original = course_importer.delete_event
+        course_importer.delete_event = lambda uid: deleted.append(uid)
+        try:
+            kept, removed = course_importer.purge_owned_course_events(
+                events, dt.datetime(2026, 12, 1), dt.datetime(2027, 1, 1))
+        finally:
+            course_importer.delete_event = original
+        self.assertEqual([e['uid'] for e in kept], ['b'])
+        self.assertEqual(deleted, ['a'])
+
     def test_numeric_week_string(self):
         self.assertEqual(course_importer.normalize_weeks('15'), [(15, 15, '')])
 
