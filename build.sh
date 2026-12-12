@@ -118,13 +118,13 @@ ipb LSMinimumSystemVersion string 27.2
 ipb NSHighResolutionCapable bool true
 ipb NSPrincipalClass string NSApplication
 ipb LSApplicationCategoryType string public.app-category.education
-ipb NSHumanReadableCopyright string "© 2026 自动化指令 · tianzedai@icloud.com · 保留一切权利"
+ipb NSHumanReadableCopyright string "© 2026 自动化指令 · 保留一切权利"
 ipb NSAppleEventsUsageDescription string "用于读取日历并写入课程、作业和个人日程。"
 ipb NSCalendarsFullAccessUsageDescription string "用于读取系统日历，并将聊天中的课程、作业和个人日程写入你在设置中选择的日历。"
 ipb NSCalendarsUsageDescription string "用于读取系统日历，并将聊天中的课程、作业和个人日程写入你选择的日历。"
 ipb UNNotificationAlertStyle string alert
 ipb NSUserNotificationAlertStyle string alert
-ipb CFBundleGetInfoString string "自动化指令 · tianzedai@icloud.com · 保留一切权利"
+ipb CFBundleGetInfoString string "自动化指令 · 保留一切权利"
 /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity dict" "$IPLIST"
 /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity:NSAllowsLocalNetworking bool true" "$IPLIST"
 /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity:NSAllowsArbitraryLoadsInWebContent bool true" "$IPLIST"
