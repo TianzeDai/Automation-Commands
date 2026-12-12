@@ -36,23 +36,12 @@ enum SettingsTab: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
-struct SettingsPaneHeightKey: PreferenceKey {
-    static var defaultValue: [SettingsTab: CGFloat] = [:]
-
-    static func reduce(value: inout [SettingsTab: CGFloat],
-                       nextValue: () -> [SettingsTab: CGFloat]) {
-        value.merge(nextValue(), uniquingKeysWith: { $1 })
-    }
-}
-
 struct SettingsView: View {
     @State private var selectedTab: SettingsTab = .general
-    @State private var paneHeights: [SettingsTab: CGFloat] = [:]
 
     private let windowWidth: CGFloat = 760
     private let maximumHeight: CGFloat = 620
     private let minimumHeight: CGFloat = 160
-    private let heightBuffer: CGFloat = 8
 
     var body: some View {
         TabView(selection: $selectedTab) {
@@ -79,8 +68,7 @@ struct SettingsView: View {
     }
 
     private var windowHeight: CGFloat {
-        let measured = paneHeights[selectedTab] ?? fallbackHeight
-        return min(max(measured + heightBuffer, minimumHeight), maximumHeight)
+        min(max(fallbackHeight, minimumHeight), maximumHeight)
     }
 
     private var fallbackHeight: CGFloat {
@@ -97,24 +85,11 @@ struct SettingsView: View {
                                      title: String,
                                      icon: String,
                                      @ViewBuilder content: () -> Content) -> some View {
-        ScrollView {
+        Form {
             content()
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 22)
-                .padding(.top, 18)
-                .padding(.bottom, 26)
-                .background(
-                    GeometryReader { proxy in
-                        Color.clear.preference(
-                            key: SettingsPaneHeightKey.self,
-                            value: [tab: proxy.size.height]
-                        )
-                    }
-                )
         }
-        .onPreferenceChange(SettingsPaneHeightKey.self) { heights in
-            paneHeights.merge(heights) { _, new in new }
-        }
+        .formStyle(.grouped)
+        .scrollContentBackground(.hidden)
         .background(Color.settingsBackground)
         .tag(tab)
         .tabItem { Label(title, systemImage: icon) }
@@ -135,27 +110,15 @@ struct SettingsSection<Content: View>: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 7) {
+        Section {
+            content
+        } header: {
             if let title, !title.isEmpty {
                 Text(title)
-                    .font(.system(size: 13, weight: .semibold))
-                    .padding(.horizontal, 2)
             }
-            VStack(spacing: 0) {
-                content
-            }
-            .background(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(Color.settingsCard)
-            )
-            // 和原生 grouped Form 的默认左右缩进保持一致。
-            .padding(.horizontal, 13)
+        } footer: {
             if let footer, !footer.isEmpty {
                 Text(footer)
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, 2)
             }
         }
     }
@@ -173,10 +136,11 @@ struct SettingsRow<Trailing: View>: View {
     }
 
     var body: some View {
-        HStack(alignment: .center, spacing: 12) {
+        LabeledContent {
+            trailing
+        } label: {
             VStack(alignment: .leading, spacing: 3) {
                 Text(title)
-                    .font(.system(size: 13))
                 if let subtitle, !subtitle.isEmpty {
                     Text(subtitle)
                         .font(.system(size: 11))
@@ -184,43 +148,7 @@ struct SettingsRow<Trailing: View>: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            Spacer(minLength: 12)
-            trailing
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 9)
-        .frame(minHeight: 42)
-    }
-}
-
-/// 输入框类设置项：标题在上、控件占满整张卡片宽度，
-/// 避免被挤成右侧一条窄框。
-struct SettingsFieldRow<Content: View>: View {
-    let title: String
-    let subtitle: String?
-    let content: Content
-
-    init(_ title: String, subtitle: String? = nil, @ViewBuilder content: () -> Content) {
-        self.title = title
-        self.subtitle = subtitle
-        self.content = content()
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(title)
-                .font(.system(size: 13))
-            if let subtitle, !subtitle.isEmpty {
-                Text(subtitle)
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            content
-                .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
     }
 }
 
@@ -235,8 +163,6 @@ struct SettingsActionRow<Content: View>: View {
         HStack(spacing: 8) {
             content
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 9)
     }
 }
 
@@ -252,17 +178,12 @@ struct SettingsNoteRow: View {
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
     }
 }
 
 struct SettingsDivider: View {
     var body: some View {
-        Rectangle()
-            .fill(Color.primary.opacity(0.065))
-            .frame(height: 0.5)
-            .padding(.leading, 14)
+        EmptyView()
     }
 }
 
@@ -296,9 +217,8 @@ struct GeneralSettingsPane: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            SettingsSection(String(localized: "自动化资源"),
-                            footer: String(localized: "自动化指令会在这些文件夹里查找自动化项目。")) {
+        SettingsSection(String(localized: "自动化资源"),
+                        footer: String(localized: "自动化指令会在这些文件夹里查找自动化项目。")) {
                 ForEach(Array(folders.enumerated()), id: \.element) { _, folder in
                     SettingsRow(title(for: folder), subtitle: folder) {
                         if folder != model.builtinAutomationFolder {
@@ -320,8 +240,6 @@ struct GeneralSettingsPane: View {
                     .buttonStyle(.bordered)
                 }
             }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -331,16 +249,11 @@ struct AutomationSettingsPane: View {
     @EnvironmentObject private var model: AppModel
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 20) {
+        Group {
             ForEach(model.installedBuiltinOrder, id: \.self) { id in
                 section(for: id)
             }
-            Text(String(localized: "登录会话只保存在本机；账号和密码只在登录窗口中输入。"))
-                .font(.system(size: 11))
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 2)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
         .task { model.refreshScheduleCalendars() }
     }
 
@@ -371,44 +284,24 @@ struct AutomationSettingsPane: View {
             }
             if site == .mooc {
                 SettingsDivider()
-                SettingsFieldRow(String(localized: "讨论区显示名"),
-                                 subtitle: String(localized: "用于判断你是否已经回复过某个主题。只保存在本机；留空则只按本机记录去重。")) {
-                    TextField("你的名字", text: $model.discussionDisplayName)
-                        .textFieldStyle(.roundedBorder)
-                }
+                TextField("讨论区显示名", text: $model.discussionDisplayName, prompt: Text("你的名字"))
+                    .help(String(localized: "用于判断你是否已经回复过某个主题。只保存在本机；留空则只按本机记录去重。"))
             }
         }
     }
 
     private var schedulePanes: some View {
-        VStack(alignment: .leading, spacing: 20) {
+        Group {
             SettingsSection(String(localized: "聊天日程提取"),
-                            footer: String(localized: "企业微信只读取“消息”会话。")) {
-                SettingsFieldRow(String(localized: "不读取的群聊关键词"),
-                                 subtitle: String(localized: "用逗号分隔。")) {
-                    TextField("年级交流群", text: $model.chatFilterKeywords)
-                        .textFieldStyle(.roundedBorder)
-                }
+                            footer: String(localized: "用逗号分隔。企业微信只读取“消息”会话。")) {
+                TextField("不读取的群聊关键词", text: $model.chatFilterKeywords, prompt: Text("年级交流群"))
             }
 
-            VStack(alignment: .leading, spacing: 7) {
-                Text(String(localized: "日程类别"))
-                    .font(.system(size: 13, weight: .semibold))
-                    .padding(.horizontal, 2)
-                Form {
-                    ForEach(ScheduleCategoryRule.categoryOrder, id: \.self) { category in
-                        ScheduleCategorySettingsRow(category: category)
-                    }
+            SettingsSection(String(localized: "日程类别"),
+                            footer: String(localized: "每个类别最多 3 个提醒。修改会立即保存，并用于下一次日程提取。")) {
+                ForEach(ScheduleCategoryRule.categoryOrder, id: \.self) { category in
+                    ScheduleCategorySettingsRow(category: category)
                 }
-                .formStyle(.grouped)
-                .scrollContentBackground(.hidden)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.horizontal, -7)
-                Text(String(localized: "每个类别最多 3 个提醒。修改会立即保存，并用于下一次日程提取。"))
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, 2)
             }
 
             SettingsSection(String(localized: "系统日历"),
@@ -452,16 +345,9 @@ struct AutomationSettingsPane: View {
     private var courseImportPane: some View {
         SettingsSection(String(localized: "课程录入"),
                         footer: String(localized: "网址请填写你所在学校的课表页面。AI 识别会把网页文字发送给 DeepSeek；账号和密码仍只在登录窗口中输入。")) {
-            SettingsFieldRow(String(localized: "课表页面网址")) {
-                TextField("https://…", text: $model.courseImportURL)
-                    .textFieldStyle(.roundedBorder)
-            }
-            SettingsDivider()
-            SettingsFieldRow(String(localized: "考试页面网址"),
-                             subtitle: String(localized: "AI 识别开启时，勾选“录入考试”会读取这个页面；留空则和课表页共用。")) {
-                TextField("https://…", text: $model.courseImportExamURL)
-                    .textFieldStyle(.roundedBorder)
-            }
+            TextField("课表页面网址", text: $model.courseImportURL, prompt: Text("https://…"))
+            TextField("考试页面网址", text: $model.courseImportExamURL, prompt: Text("https://…"))
+                .help(String(localized: "AI 识别开启时，勾选“录入考试”会读取这个页面；留空则和课表页共用。"))
             SettingsDivider()
             SettingsRow(String(localized: "AI 识别网页"),
                         subtitle: String(localized: "用隐藏浏览器读取页面，再由 AI 提取任意格式的课表；关闭则走教务系统接口。")) {
@@ -470,11 +356,8 @@ struct AutomationSettingsPane: View {
                     .toggleStyle(.switch)
             }
             SettingsDivider()
-            SettingsFieldRow(String(localized: "开学第一周周一"),
-                             subtitle: String(localized: "可选，格式 2026-08-31。网页没有写周次起点时使用。")) {
-                TextField("2026-08-31", text: $model.courseImportWeekStart)
-                    .textFieldStyle(.roundedBorder)
-            }
+            TextField("开学第一周周一", text: $model.courseImportWeekStart, prompt: Text("2026-08-31"))
+                .help(String(localized: "可选，格式 2026-08-31。网页没有写周次起点时使用。"))
             SettingsDivider()
             SettingsRow(String(localized: "登录"),
                         subtitle: model.courseImportLoggedIn
@@ -539,6 +422,7 @@ struct ScheduleCategorySettingsRow: View {
                         .frame(width: 20)
                 }
             }
+            .pickerStyle(.menu)
 
             HStack(spacing: 6) {
                 Text(String(localized: "提醒"))
@@ -612,16 +496,10 @@ struct AISettingsPane: View {
     @EnvironmentObject private var model: AppModel
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 20) {
+        Group {
             SettingsSection(String(localized: "API 密钥"),
                             footer: String(localized: "仅保存在本机钥匙串。")) {
-                SettingsFieldRow(String(localized: "DeepSeek API 密钥")) {
-                    SecureField(model.hasDeepSeekKey
-                                ? String(localized: "已保存，输入可替换")
-                                : "sk-…",
-                                text: $model.deepSeekKeyDraft)
-                        .textFieldStyle(.roundedBorder)
-                }
+                SecureField("DeepSeek API 密钥", text: $model.deepSeekKeyDraft, prompt: Text("sk-…"))
                 SettingsDivider()
                 SettingsActionRow {
                     if model.hasDeepSeekKey {
@@ -692,7 +570,6 @@ struct AISettingsPane: View {
                 }
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
         .task { model.refreshAIStats() }
     }
 
@@ -745,7 +622,7 @@ struct PermissionsSettingsPane: View {
     @EnvironmentObject private var model: AppModel
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 20) {
+        Group {
             SettingsSection(String(localized: "系统通知"),
                             footer: String(localized: "用于自动化运行状态、完成提醒和错误通知。")) {
                 SettingsRow(String(localized: "通知权限")) {
@@ -780,7 +657,6 @@ struct PermissionsSettingsPane: View {
                 }
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
         .onAppear { model.refreshAccessibilityStatus() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             model.refreshAccessibilityStatus()
@@ -794,7 +670,7 @@ struct AdvancedSettingsPane: View {
     @EnvironmentObject private var model: AppModel
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 20) {
+        Group {
             SettingsSection(String(localized: "缓存"),
                             footer: String(localized: "不会删除报告、账号、密码或设置。")) {
                 SettingsRow(String(localized: "清理缓存"),
