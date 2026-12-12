@@ -73,6 +73,7 @@ struct SettingsView: View {
             }
         }
         .frame(width: windowWidth, height: windowHeight)
+        .windowResizeAnchor(.top)
         .background(Color.settingsBackground)
         .animation(.easeInOut(duration: 0.18), value: windowHeight)
     }
@@ -147,6 +148,8 @@ struct SettingsSection<Content: View>: View {
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .fill(Color.settingsCard)
             )
+            // 和原生 grouped Form 的默认左右缩进保持一致。
+            .padding(.horizontal, 13)
             if let footer, !footer.isEmpty {
                 Text(footer)
                     .font(.system(size: 11))
@@ -395,16 +398,12 @@ struct AutomationSettingsPane: View {
                 Form {
                     ForEach(ScheduleCategoryRule.categoryOrder, id: \.self) { category in
                         ScheduleCategorySettingsRow(category: category)
-                            .listRowBackground(Color.clear)
                     }
                 }
                 .formStyle(.grouped)
                 .scrollContentBackground(.hidden)
                 .fixedSize(horizontal: false, vertical: true)
-                .background(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(Color.settingsCard)
-                )
+                .padding(.horizontal, -7)
                 Text(String(localized: "每个类别最多 3 个提醒。修改会立即保存，并用于下一次日程提取。"))
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
