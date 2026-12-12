@@ -114,7 +114,7 @@ ipb CFBundleIconName string AppIcon
 ipb CFBundleShortVersionString string 2.0
 ipb CFBundleVersion string 2612.2
 ipb CFBundleDevelopmentRegion string zh-Hans
-ipb LSMinimumSystemVersion string 13.0
+ipb LSMinimumSystemVersion string 27.2
 ipb NSHighResolutionCapable bool true
 ipb NSPrincipalClass string NSApplication
 ipb LSApplicationCategoryType string public.app-category.education
