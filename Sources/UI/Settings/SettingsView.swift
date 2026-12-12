@@ -392,14 +392,15 @@ struct AutomationSettingsPane: View {
                 Text(String(localized: "日程类别"))
                     .font(.system(size: 13, weight: .semibold))
                     .padding(.horizontal, 2)
-                VStack(spacing: 0) {
-                    ForEach(Array(ScheduleCategoryRule.categoryOrder.enumerated()), id: \.element) { index, category in
+                Form {
+                    ForEach(ScheduleCategoryRule.categoryOrder, id: \.self) { category in
                         ScheduleCategorySettingsRow(category: category)
-                        if index < ScheduleCategoryRule.categoryOrder.count - 1 {
-                            SettingsDivider()
-                        }
+                            .listRowBackground(Color.clear)
                     }
                 }
+                .formStyle(.grouped)
+                .scrollContentBackground(.hidden)
+                .fixedSize(horizontal: false, vertical: true)
                 .background(
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
                         .fill(Color.settingsCard)
@@ -516,38 +517,35 @@ struct ScheduleCategorySettingsRow: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                Image(systemName: ScheduleCategoryRule.symbol(for: category))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 20)
-                Text(LocalizedStringKey(category))
-                    .font(.system(size: 13, weight: .medium))
-                Spacer(minLength: 8)
-                Menu {
-                    ForEach(model.scheduleCalendarOptions(for: rule), id: \.self) { name in
-                        Button {
-                            model.setScheduleCategoryCalendar(category, calendar: name)
-                        } label: {
-                            Text(LocalizedStringKey(name))
-                        }
-                    }
-                } label: {
-                    (Text(LocalizedStringKey(rule.calendar))
-                     + Text(" ")
-                     + Text(Image(systemName: "chevron.up.chevron.down"))
-                        .font(.system(size: 9, weight: .semibold)))
-                        .font(.system(size: 13))
+        Group {
+            // 放进 grouped Form 后，SwiftUI 会把日历选择器画成系统设置里的
+            // “文字 + 右侧圆形上下按钮”，不套任何自绘外框。
+            Picker(selection: Binding(
+                get: { rule.calendar },
+                set: { model.setScheduleCategoryCalendar(category, calendar: $0) }
+            )) {
+                ForEach(model.scheduleCalendarOptions(for: rule), id: \.self) { name in
+                    // 选项是真实的日历名（数据），内置的几个在英文下显示译文，自建的原样显示。
+                    Text(LocalizedStringKey(name)).tag(name)
                 }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .fixedSize()
+            } label: {
+                Label {
+                    // 分类名是数据键，但内置的几个（课程与考试/作业/个人）在英文下走一遍
+                    // key 查找就能显示译文；用户自建的分类查不到会原样显示。
+                    Text(LocalizedStringKey(category))
+                        .font(.system(size: 13, weight: .medium))
+                } icon: {
+                    Image(systemName: ScheduleCategoryRule.symbol(for: category))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 20)
+                }
             }
 
             HStack(spacing: 6) {
                 Text(String(localized: "提醒"))
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
+                    // 英文 “Reminder” 比中文宽，固定 40pt 会被折成两行。
                     .fixedSize()
                     .frame(minWidth: 40, alignment: .leading)
                 if reminderChips.isEmpty {
@@ -606,8 +604,6 @@ struct ScheduleCategorySettingsRow: View {
                     .foregroundStyle(.orange)
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 9)
     }
 }
 
