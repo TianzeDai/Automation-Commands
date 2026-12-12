@@ -418,11 +418,25 @@ struct AutomationSettingsPane: View {
 
     private var courseImportPane: some View {
         SettingsSection(String(localized: "课程录入"),
-                        footer: String(localized: "从教务系统读取课表与考试，并写入系统日历。网址请填写你所在学校的课表页面；账号和密码只在登录窗口中输入。")) {
+                        footer: String(localized: "网址请填写你所在学校的课表页面。AI 识别会把网页文字发送给 DeepSeek；账号和密码仍只在登录窗口中输入。")) {
             SettingsRow(String(localized: "课表页面网址")) {
                 TextField("https://…", text: $model.courseImportURL)
                     .textFieldStyle(.roundedBorder)
                     .frame(width: 420)
+            }
+            SettingsDivider()
+            SettingsRow(String(localized: "AI 识别网页"),
+                        subtitle: String(localized: "用隐藏浏览器读取页面，再由 AI 提取任意格式的课表；关闭则走教务系统接口。")) {
+                Toggle("", isOn: $model.courseImportUseAI)
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+            }
+            SettingsDivider()
+            SettingsRow(String(localized: "开学第一周周一"),
+                        subtitle: String(localized: "可选，格式 2026-08-31。网页没有写周次起点时使用。")) {
+                TextField("2026-08-31", text: $model.courseImportWeekStart)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 140)
             }
             SettingsDivider()
             SettingsRow(String(localized: "登录"),

@@ -3,17 +3,33 @@
 
 The script reuses a locally cached timetable when one exists. Otherwise it
 uses the Cookie session captured by the app's login window to query the
-academic system, then saves a JSON timetable under the app data directory.
+academic system, or — when --page-json is given — asks DeepSeek to extract
+courses and exams from the page rendered by the app's hidden WKWebView.
 Calendar writes are limited to 课程与考试; existing events are never deleted.
 """
-import argparse, datetime as dt, http.cookiejar, json, os, re, time, urllib.parse, urllib.request
+import argparse, datetime as dt, http.cookiejar, json, os, re, subprocess, sys, time, urllib.error, urllib.parse, urllib.request
 from pathlib import Path
+
+try:
+    from ai_usage import record_usage
+except ImportError:
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "Shared"))
+    try:
+        from ai_usage import record_usage
+    except ImportError:  # 缺少用量模块时不影响课表识别本身
+        def record_usage(*args, **kwargs):
+            return None
 
 HOME = Path.home()
 DATA = HOME / "Documents/auto-command/data"
 # 本地课表缓存目录，可由环境变量覆盖；不再依赖某个固定工作区。
 ACADEMIC = Path(os.environ.get("AL_ACADEMIC_DIR") or (DATA / "academic"))
 CAL = "课程与考试"
+KEYCHAIN_SERVICE = "com.automationcommands.deepseek"
+DEEPSEEK_URL = "https://api.deepseek.com/chat/completions"
+# 发送给模型的网页内容上限，避免超出上下文。
+MAX_TABLE_CHARS = 22000
+MAX_TEXT_CHARS = 10000
 # 课表页面由用户在设置里填写，代码里不预置任何学校的网址。
 TT_URL = os.environ.get("AL_COURSE_URL", "").strip()
 # 登录窗口的 Cookie 会话。应用不再保存账号和密码。
@@ -324,7 +340,12 @@ PERIOD_START = {1: "08:00", 3: "10:00", 5: "14:30", 7: "16:30", 9: "19:00", 11: 
 PERIOD_END = {2: "09:40", 4: "11:40", 6: "16:10", 8: "18:10", 10: "20:35", 12: "22:15"}
 
 
-def period_time(run):
+def period_time(run, mapping=None):
+    if mapping:
+        start = (mapping.get(run[0]) or (None, None))[0]
+        end = (mapping.get(run[1]) or (None, None))[1]
+        if start and end:
+            return start, end
     start = PERIOD_START.get(run[0])
     end = PERIOD_END.get(run[1])
     if start and end:
@@ -335,7 +356,27 @@ def period_time(run):
     return PERIOD_START.get(pair_start), PERIOD_END.get(pair_end)
 
 
-def add_courses(courses, now, week_start, scope="threeWeeks"):
+def course_slot(course):
+    """Return ("period", (a,b)) or ("clock", (HH:MM, HH:MM)) for a course entry.
+
+    页面同时给出节次和作息时间时优先用真实时间，避免不同学校节次时间不同。
+    """
+    start_time = course.get("start_time")
+    end_time = course.get("end_time")
+    if start_time and end_time:
+        return ("clock", (start_time, end_time))
+    periods = course.get("periods")
+    if periods:
+        try:
+            a, b = int(periods[0]), int(periods[1])
+            if a > 0 and b >= a:
+                return ("period", (a, b))
+        except Exception:
+            pass
+    return None
+
+
+def add_courses(courses, now, week_start, scope="threeWeeks", period_map=None):
     current_week = ((now.date() - week_start).days // 7) + 1
     # A future term may start after today; still import its first weeks.
     if current_week < 1:
@@ -372,28 +413,46 @@ def add_courses(courses, now, week_start, scope="threeWeeks"):
         except Exception:
             pass
     added = 0; skipped = 0
-    # Merge contiguous periods of the same course on the same day/week.
+    # 同一门课同一天：有节次的合并连续节次；只有钟点的按时间直接排。
     grouped = {}
     for c in courses:
-        if not c.get("periods") or not c.get("weekday") or not c.get("weeks"):
+        if not c.get("weekday") or not c.get("weeks"):
             continue
-        key = (c["name"], c["teacher"], c["location"], c["weekday"], tuple(map(tuple, c["weeks"])))
+        slot = course_slot(c)
+        if not slot:
+            continue
+        key = (c.get("name", ""), c.get("teacher", ""), c.get("location", ""), c["weekday"],
+               tuple(map(tuple, c["weeks"])), slot[0],
+               slot[1] if slot[0] == "clock" else None)
         grouped.setdefault(key, []).append(c)
-    for (name, teacher, location, weekday, _), items in grouped.items():
-        periods = sorted({tuple(i["periods"]) for i in items})
-        # Build course runs from contiguous period pairs.
-        runs = []
-        for p in periods:
-            if runs and p[0] == runs[-1][1] + 1:
-                runs[-1] = (runs[-1][0], p[1])
-            else:
-                runs.append(p)
+    for (name, teacher, location, weekday, _, kind, clock_slot), items in grouped.items():
         weeks = items[0]["weeks"]
+        timed = []
+        if kind == "period":
+            periods = sorted({tuple(i["periods"]) for i in items})
+            # Build course runs from contiguous period pairs.
+            runs = []
+            for p in periods:
+                if runs and p[0] == runs[-1][1] + 1:
+                    runs[-1] = (runs[-1][0], p[1])
+                else:
+                    runs.append(p)
+            timed = [("period", run) for run in runs]
+        else:
+            for t in sorted({(i["start_time"], i["end_time"]) for i in items}):
+                timed.append(("clock", t))
         for week_no in range(current_week, last_week + 1):
             if not week_matches(week_no, weeks):
                 continue
-            for run in runs:
-                start_end = period_time(run)
+            for slot_kind, value in timed:
+                if slot_kind == "period":
+                    start_end = period_time(value, period_map)
+                    summary = f"{name}（{value[0]}-{value[1]}节）"
+                    time_note = ""
+                else:
+                    start_end = value
+                    summary = f"{name}（{value[0]}-{value[1]}）"
+                    time_note = f"时间：{value[0]}-{value[1]}。"
                 if not start_end or not start_end[0] or not start_end[1]:
                     continue
                 date = week_start + dt.timedelta(days=(week_no - 1) * 7 + (weekday - 1))
@@ -402,11 +461,10 @@ def add_courses(courses, now, week_start, scope="threeWeeks"):
                 end = dt.datetime.combine(date, dt.time(eh, em))
                 if start < now or start >= horizon:
                     continue
-                summary = f"{name}（{run[0]}-{run[1]}节）"
                 key = (normalized(summary), start.replace(second=0, microsecond=0))
                 if key in existing_keys:
                     skipped += 1; continue
-                notes = f"教师：{teacher or '未注明'}。周次：{'、'.join(f'{a}-{b}周{c}' for a,b,c in weeks)}。第{week_no}周上课。"
+                notes = f"教师：{teacher or '未注明'}。周次：{'、'.join(f'{a}-{b}周{c}' for a,b,c in weeks)}。第{week_no}周上课。{time_note}"
                 create_event(summary, start, end, location or "", notes, [iso(start - dt.timedelta(minutes=20))])
                 existing_keys.add(key); added += 1
     return added, skipped, target_start, target_end, current_week
@@ -492,7 +550,7 @@ def fetch_exams(now, academic_year, xqm):
     return exams
 
 
-def add_exams(exams, now, notify_end):
+def add_exams(exams, now, notify_end, source="教务系统考试查询"):
     existing = calendar_events(now - dt.timedelta(days=1), now + dt.timedelta(days=120))
     added = 0; updated = 0
     added_list = []
@@ -507,11 +565,11 @@ def add_exams(exams, now, notify_end):
             except Exception: continue
             if abs((es.replace(second=0,microsecond=0)-key_start).total_seconds()) <= 60 and (not ex["course"] or ex["course"] in ev["summary"] or "考试" in ev["summary"]):
                 match = ev; break
-        notes = f"座位号：{ex['seat'] or '未注明'}。教师：{ex['teacher'] or '未注明'}。考试名称：{ex['name']}。来源：教务系统考试查询。"
+        notes = f"座位号：{ex['seat'] or '未注明'}。教师：{ex['teacher'] or '未注明'}。考试名称：{ex['name']}。来源：{source}。"
         if ex["start"].date() <= notify_end:
             all_upcoming.append({"title":title,"start":iso(ex["start"]),"location":ex["location"]})
         if match:
-            if (not match["summary"].startswith(("📝","🚨","🎯","💻","🧪","🗣️"))) or ("来源：教务系统考试查询" not in match.get("description", "")):
+            if (not match["summary"].startswith(("📝","🚨","🎯","💻","🧪","🗣️"))) or (f"来源：{source}" not in match.get("description", "")):
                 update_label(match["uid"], title, notes)
                 updated += 1
             continue
@@ -520,6 +578,377 @@ def add_exams(exams, now, notify_end):
         existing.append({"summary":title,"start":iso(ex["start"]),"calendar":CAL})
         added += 1; added_list.append({"title":title,"start":iso(ex["start"]),"location":ex["location"]})
     return added, updated, all_upcoming
+
+
+
+# MARK: - 任意网页课表识别（DeepSeek）
+
+AI_SYSTEM_PROMPT = '''你是严谨的大学课表解析器。只依据用户提供的网页文字和表格提取信息，不猜测、不补全。
+只输出一个 JSON 对象，不要 Markdown，不要解释。
+字段规则：
+- weekday：1=周一 … 7=周日。
+- periods：页面有明确节次时填 [起始节, 结束节]；没有就填 null。
+- start_time/end_time：24 小时制 HH:MM；只有页面没有节次时才用。
+- weeks：[[起周, 止周, "单"|"双"|""]]；页面只写总周数、没写起止时不要编造。
+- 同一门课同一天连续节次可以合并；不同教师、地点分开。
+- name 只填课程名，不要带周次、节次、地点或教师。
+- 如果页面只显示某一周的课表（表头是日期或“本周”），weeks 填 [[current_week,current_week,""]]；表头是日期时按 week_start 换算教学周。
+- 如果页面给了作息时间表（第 1 节 08:00-08:45），把每一节填进 period_times；不同学校节次时间不同，这比默认时间更可靠。
+- week_start：第 1 周周一的日期 YYYY-MM-DD，只有页面能确定时才填；不确定填 null。
+- current_week：页面显示的当前教学周，没有就填 null。
+- 如果页面是登录页、验证码页、错误页或没有课表，返回 {"ok":false,"reason":"..."}。
+输出格式：
+{"ok":true,"week_start":null,"current_week":null,"notes":"",
+ "period_times":[{"period":1,"start":"08:00","end":"08:45"}],
+ "courses":[{"name":"","teacher":"","location":"","weekday":1,"periods":[1,2],
+             "start_time":null,"end_time":null,"weeks":[[1,16,""]],"weeks_text":""}],
+ "exams":[{"course":"","name":"","date":"YYYY-MM-DD","start_time":"09:00","end_time":"11:00","location":"","seat":""}]}
+没有考试时 exams 返回空数组。'''
+
+
+def load_page_json(path):
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except Exception as exc:
+        raise RuntimeError("读取网页内容失败：" + str(exc))
+    if not isinstance(data, dict):
+        raise RuntimeError("网页内容格式不正确。")
+    if not str(data.get("text") or "").strip() and not data.get("tables"):
+        raise RuntimeError("网页内容为空，可能没有加载完成或需要登录。")
+    return data
+
+
+def read_deepseek_key():
+    p = subprocess.run(["security", "find-generic-password", "-s", KEYCHAIN_SERVICE, "-w"],
+                       capture_output=True, text=True)
+    return p.stdout.strip() if p.returncode == 0 else ""
+
+
+def parse_json_loose(raw):
+    text = (raw or "").strip()
+    text = re.sub(r'^```(?:json)?\s*', '', text)
+    text = re.sub(r'\s*```$', '', text)
+    try:
+        return json.loads(text)
+    except Exception:
+        pass
+    start = text.find('{')
+    if start < 0:
+        raise ValueError('AI 回复中没有 JSON')
+    depth = 0
+    in_string = False
+    escaped = False
+    for i in range(start, len(text)):
+        ch = text[i]
+        if in_string:
+            if escaped:
+                escaped = False
+            elif ch == '\\':
+                escaped = True
+            elif ch == '"':
+                in_string = False
+            continue
+        if ch == '"':
+            in_string = True
+        elif ch == '{':
+            depth += 1
+        elif ch == '}':
+            depth -= 1
+            if depth == 0:
+                return json.loads(text[start:i + 1])
+    raise ValueError('AI 回复的 JSON 不完整')
+
+
+def call_deepseek(key, prompt):
+    body = json.dumps({
+        "model": "deepseek-chat",
+        "messages": [
+            {"role": "system", "content": AI_SYSTEM_PROMPT},
+            {"role": "user", "content": prompt},
+        ],
+        "temperature": 0.1,
+        "max_tokens": 8192,
+    }, ensure_ascii=False).encode("utf-8")
+    last = ""
+    for attempt in range(3):
+        try:
+            req = urllib.request.Request(
+                DEEPSEEK_URL, data=body,
+                headers={"Content-Type": "application/json", "Authorization": "Bearer " + key})
+            with urllib.request.urlopen(req, timeout=120) as resp:
+                data = json.load(resp)
+            record_usage("course-import", data.get("usage"), data.get("model") or "deepseek-chat")
+            return data["choices"][0]["message"]["content"]
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode("utf-8", "ignore")[:400]
+            if exc.code in (401, 403):
+                raise RuntimeError("DeepSeek API key 无效或没有权限，请先在设置里重新填写。")
+            if exc.code == 429:
+                raise RuntimeError("DeepSeek API 限流、余额不足或请求过于频繁，请稍后再试。")
+            last = f"HTTP {exc.code}: {detail}"
+        except Exception as exc:
+            last = str(exc)
+        time.sleep(2 + attempt * 2)
+    raise RuntimeError("DeepSeek API 调用失败：" + last)
+
+
+def _int(value, default=0):
+    try:
+        return int(value)
+    except Exception:
+        try:
+            return int(float(value))
+        except Exception:
+            return default
+
+
+def parse_date_value(value):
+    text = str(value or "").strip()
+    m = re.search(r'(20\d{2})[-/.年](\d{1,2})[-/.月](\d{1,2})', text)
+    if not m:
+        return None
+    try:
+        return dt.date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+    except Exception:
+        return None
+
+
+def normalize_time(value):
+    text = str(value or "").strip()
+    m = re.match(r'^(\d{1,2})\s*[:：]\s*(\d{2})$', text)
+    if not m:
+        return None
+    h, mi = int(m.group(1)), int(m.group(2))
+    if 0 <= h <= 23 and 0 <= mi <= 59:
+        return f"{h:02d}:{mi:02d}"
+    return None
+
+
+def normalize_periods(value):
+    if isinstance(value, (list, tuple)) and len(value) >= 2:
+        a, b = _int(value[0]), _int(value[1])
+        return (a, b) if a > 0 and b >= a else None
+    if isinstance(value, (int, float)):
+        n = _int(value)
+        return (n, n) if n > 0 else None
+    text = str(value or "")
+    m = re.search(r'(\d{1,2})\s*[-~至到]\s*(\d{1,2})', text)
+    if m:
+        a, b = int(m.group(1)), int(m.group(2))
+        return (a, b) if a > 0 and b >= a else None
+    m = re.search(r'(\d{1,2})\s*节', text)
+    if m:
+        n = int(m.group(1))
+        return (n, n) if n > 0 else None
+    return None
+
+
+def normalize_weeks(value):
+    items = value if isinstance(value, (list, tuple)) else [value]
+    out = []
+    for item in items:
+        if isinstance(item, dict):
+            a = _int(item.get("start") or item.get("from"))
+            b = _int(item.get("end") or item.get("to")) or a
+            parity = str(item.get("parity") or "")
+            if a > 0:
+                out.append((a, b, "单" if "单" in parity else ("双" if "双" in parity else "")))
+        elif isinstance(item, (list, tuple)) and len(item) >= 2:
+            a, b = _int(item[0]), _int(item[1])
+            parity = str(item[2]) if len(item) > 2 else ""
+            if a > 0 and b >= a:
+                out.append((a, b, "单" if "单" in parity else ("双" if "双" in parity else "")))
+        elif isinstance(item, (int, float)):
+            n = _int(item)
+            if n > 0:
+                out.append((n, n, ""))
+        else:
+            text = str(item or "")
+            parsed = parse_weeks(text)
+            if not parsed:
+                for m in re.finditer(r'(\d{1,2})\s*[-~至到]\s*(\d{1,2})', text):
+                    a, b = int(m.group(1)), int(m.group(2))
+                    parity = "单" if "单" in text else ("双" if "双" in text else "")
+                    if a > 0 and b >= a:
+                        parsed.append((a, b, parity))
+            out.extend(parsed)
+    # 去重并保持顺序
+    seen = set(); unique = []
+    for w in out:
+        if w not in seen:
+            seen.add(w); unique.append(w)
+    return unique
+
+
+def normalize_ai_payload(payload, now=None):
+    if not isinstance(payload, dict):
+        raise RuntimeError("AI 返回的不是 JSON 对象。")
+    if payload.get("ok") is False:
+        reason = str(payload.get("reason") or "网页中没有识别到课表。")
+        if re.search(r'login|sign in|登录|验证码|扫码', reason, re.I):
+            reason = "网页需要登录或还在登录页，请先在登录窗口完成登录再运行。"
+        raise RuntimeError("AI 识别失败：" + reason)
+    now = now or dt.datetime.now()
+    skipped = 0
+    courses = []
+    for item in payload.get("courses") or []:
+        if not isinstance(item, dict):
+            skipped += 1; continue
+        name = str(item.get("name") or "").strip()
+        weekday = _int(item.get("weekday"))
+        weeks = normalize_weeks(item.get("weeks") or item.get("weeks_text"))
+        periods = normalize_periods(item.get("periods"))
+        start_time = normalize_time(item.get("start_time"))
+        end_time = normalize_time(item.get("end_time"))
+        if not name or not (1 <= weekday <= 7) or not weeks:
+            skipped += 1; continue
+        if not periods and not (start_time and end_time):
+            skipped += 1; continue
+        courses.append({
+            "name": name,
+            "teacher": str(item.get("teacher") or "").strip(),
+            "location": str(item.get("location") or "").strip(),
+            "weekday": weekday,
+            "periods": list(periods) if periods else None,
+            "start_time": start_time,
+            "end_time": end_time,
+            "weeks": weeks,
+            "raw": item,
+        })
+    exams = []
+    for item in payload.get("exams") or []:
+        if not isinstance(item, dict):
+            continue
+        day = parse_date_value(item.get("date") or item.get("start_date") or item.get("start"))
+        start_time = normalize_time(item.get("start_time")) or "09:00"
+        end_time = normalize_time(item.get("end_time"))
+        if not day:
+            continue
+        try:
+            start = dt.datetime.combine(day, dt.time.fromisoformat(start_time))
+        except Exception:
+            continue
+        end = None
+        if end_time:
+            try:
+                end = dt.datetime.combine(day, dt.time.fromisoformat(end_time))
+            except Exception:
+                end = None
+        if not end or end <= start:
+            end = start + dt.timedelta(hours=2)
+        course = str(item.get("course") or "").strip()
+        name = str(item.get("name") or "").strip() or (course + "考试" if course else "考试")
+        exams.append({
+            "course": course, "name": name, "start": start, "end": end,
+            "location": str(item.get("location") or "").strip(),
+            "seat": str(item.get("seat") or "").strip(),
+            "teacher": str(item.get("teacher") or "").strip(),
+        })
+    period_times = {}
+    raw_period_times = payload.get("period_times") or []
+    if isinstance(raw_period_times, dict):
+        raw_period_times = [dict(period=k, **(v if isinstance(v, dict) else {"start": v[0] if isinstance(v, list) and v else None, "end": v[1] if isinstance(v, list) and len(v) > 1 else None}))
+                            for k, v in raw_period_times.items()]
+    for item in raw_period_times:
+        if not isinstance(item, dict):
+            continue
+        period = _int(item.get("period"))
+        start = normalize_time(item.get("start") or item.get("start_time"))
+        end = normalize_time(item.get("end") or item.get("end_time"))
+        if period > 0 and start and end:
+            period_times[period] = (start, end)
+    week_start = parse_date_value(payload.get("week_start"))
+    current_week = _int(payload.get("current_week"))
+    if not week_start and current_week > 0:
+        today = now.date()
+        monday = today - dt.timedelta(days=today.weekday())
+        week_start = monday - dt.timedelta(weeks=current_week - 1)
+    if week_start and week_start.weekday() != 0:
+        week_start -= dt.timedelta(days=week_start.weekday())
+    return {"week_start": week_start, "courses": courses, "exams": exams,
+            "period_times": period_times,
+            "skipped": skipped, "notes": str(payload.get("notes") or "").strip()}
+
+
+def extract_timetable_with_ai(page, want_exams=True, now=None):
+    key = read_deepseek_key()
+    if not key:
+        raise RuntimeError("还没有配置 DeepSeek API key，请在设置里填写，或关闭“AI 识别网页”。")
+    tables = page.get("tables") or ""
+    if isinstance(tables, list):
+        tables = "\n\n".join(str(x) for x in tables if x)
+    text = str(page.get("text") or "")
+    tables = tables[:MAX_TABLE_CHARS]
+    text = text[:MAX_TEXT_CHARS]
+    prompt = (
+        "请从这个网页中提取课程表%s。\n"
+        "页面 URL：%s\n最终 URL：%s\n标题：%s\n\n"
+        "【网页表格，优先依据】\n%s\n\n【网页可见文字】\n%s\n"
+    ) % (
+        "和考试安排" if want_exams else "",
+        str(page.get("url") or ""),
+        str(page.get("final_url") or page.get("url") or ""),
+        str(page.get("title") or ""),
+        tables or "（没有 table 元素，请主要依据可见文字）",
+        text,
+    )
+    raw = call_deepseek(key, prompt)
+    try:
+        payload = parse_json_loose(raw)
+    except Exception as exc:
+        raise RuntimeError("AI 返回内容不是有效 JSON：" + str(exc))
+    result = normalize_ai_payload(payload, now)
+    if not want_exams:
+        result["exams"] = []
+    return result
+
+
+def run_ai_page_import(args, now, progress, result):
+    page = load_page_json(args.page_json)
+    progress("fetch")
+    ai = extract_timetable_with_ai(page, want_exams=not args.no_exam, now=now)
+    year_label, marker, default_start, default_xnm, default_xqm = semester(now)
+    xnm = args.xnm or default_xnm
+    xqm = args.xqm or default_xqm
+    week_start = ai["week_start"] or default_start
+    if args.week_start:
+        try:
+            week_start = dt.date.fromisoformat(args.week_start)
+        except Exception:
+            pass
+    do_schedule = not args.no_schedule
+    do_exam = not args.no_exam
+    if not do_schedule and not do_exam:
+        raise RuntimeError("课表和考试至少选择一项")
+    if do_schedule:
+        courses = ai["courses"]
+        if not courses:
+            raise RuntimeError("AI 没有从网页中识别出可用课程；请确认页面是课表页并已登录，或关闭“AI 识别网页”。")
+        path = ACADEMIC / f"{year_label}-课表{marker}.json"
+        ACADEMIC.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({
+            "semester": year_label, "marker": marker,
+            "week_start": iso(dt.datetime.combine(week_start, dt.time())),
+            "courses": courses, "source": "ai", "notes": ai["notes"],
+            "period_times": {str(k): list(v) for k, v in (ai.get("period_times") or {}).items()},
+        }, ensure_ascii=False, indent=2), encoding="utf-8")
+        result["schedule_file"] = str(path)
+        progress("calendar")
+        added, skipped, _, _, _ = add_courses(courses, now, week_start, args.scope,
+                                              period_map=ai.get("period_times"))
+        result["course_added"] = added
+        result["course_skipped"] = skipped
+        log(f"AI 课表：新增 {added}，跳过 {skipped}，本周第 {((now.date()-week_start).days//7)+1} 周")
+    if do_exam:
+        exams = ai["exams"]
+        progress("calendar")
+        ea, eu, elist = add_exams(exams, now, now + dt.timedelta(days=120), source="AI 网页识别")
+        result["exam_added"] = ea
+        result["exam_updated"] = eu
+        result["exams"] = elist
+        log(f"AI 考试：新增 {ea}，更新 {eu}")
+    result["ok"] = True
+    result["message"] = "处理完成（AI 网页识别）"
 
 
 def main():
@@ -532,6 +961,8 @@ def main():
     ap.add_argument("--no-exam", action="store_true")
     ap.add_argument("--progress", default="")
     ap.add_argument("--scope", default="threeWeeks")
+    ap.add_argument("--page-json", default="",
+                    help="应用内隐藏浏览器抓取的网页内容 JSON；提供时使用 AI 识别")
     args = ap.parse_args()
     def progress(phase):
         if not args.progress:
@@ -545,6 +976,11 @@ def main():
     result = {"ok": False, "course_added": 0, "course_skipped": 0,
               "exam_added": 0, "exam_updated": 0, "exams": [], "message": "", "schedule_file": ""}
     try:
+        if args.page_json:
+            run_ai_page_import(args, now, progress, result)
+            Path(args.result).write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+            return
         year_label, marker, default_start, default_xnm, default_xqm = semester(now)
         xnm = args.xnm or default_xnm
         xqm = args.xqm or default_xqm
@@ -578,7 +1014,8 @@ def main():
                 log(f"已保存课表：{path}")
             result["schedule_file"] = str(path) if path else ""
             progress("calendar")
-            added, skipped, _, _, _ = add_courses(courses, now, week_start, args.scope)
+            added, skipped, _, _, _ = add_courses(courses, now, week_start, args.scope,
+                                              period_map=ai.get("period_times"))
             extra_added = 0; extra_skipped = 0
             if args.scope == "all":
                 # Also import future courses from other locally saved

@@ -1,4 +1,4 @@
-# 自动化指令 2.0
+# 自动化指令 2.1
 
 一个本地 macOS 小工具，把课程视频、文档的重复点击交给脚本，作业和测试只帮你打开页面，不代答、不代交。应用图标使用 macOS 原生图标栈（Assets.car），并以 macOS 27“快捷指令”的图标为基准，只替换颜色。
 
@@ -7,7 +7,7 @@
 ## 下载安装
 
 - 最新版下载：<https://github.com/TianzeDai/automated-commands/releases/latest>
-- 下载 `AutomationCommands-2.0-macOS-arm64.zip`，解压后双击 `安装.command`；被系统拦截时右键 → 打开。
+- 下载 `AutomationCommands-2.1-macOS-arm64.zip`，解压后双击 `安装.command`；被系统拦截时右键 → 打开。
 - 也可以手动把 `自动化指令.app` 和 `自动化指令引擎.app` 一起拖到 `~/Applications`。
 
 要求：Apple 芯片、macOS 27.2 或更新；需要系统 `python3`（安装 Xcode Command Line Tools 即可，`xcode-select --install`）。应用是 ad-hoc 签名、未公证，首次打开需要右键 → 打开；首次运行还要授予辅助功能、自动化、日历和通知权限。
@@ -355,6 +355,15 @@ cd automated-commands
 
 日志只记录运行状态和错误，不上传任何数据。所有操作都在本机 Safari 中完成。
 
+
+## 课程录入
+
+课程录入默认使用 **AI 识别网页**：应用先在隐藏的 WKWebView 里打开设置里的课表网址（复用登录窗口的 Cookie 会话），等页面渲染后取出可见文字和 table 行文本，再调用 DeepSeek 提取课程、周次、节次或上下课时间。这样不依赖某个学校教务系统的固定接口，页面是表格、卡片还是普通文字都可以尝试。
+
+- 设置 → 自动化项目 → 课程录入 可以关闭「AI 识别网页」，退回原来的教务系统接口。
+- 「开学第一周周一」可选；网页没有写第 1 周从哪天开始时，用它和 AI 返回的当前周次对齐。
+- AI 只拿到网页文字，不会拿到账号密码；登录仍然只在登录窗口完成。网页内容不会写入磁盘缓存，只把 AI 提取出的课表存到 `~/Documents/auto-command/data/academic`。
+- 课表页需要先登录时，先在同一个「打开登录窗口…」里登录，再运行。
 
 ## 聊天日程提取
 

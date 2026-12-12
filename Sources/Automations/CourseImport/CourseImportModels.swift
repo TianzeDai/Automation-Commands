@@ -36,7 +36,7 @@ enum CourseImportScope: String, CaseIterable, Identifiable {
         case .week1: return String(localized: "未来一周的课程自动写入日历")
         case .threeWeeks: return String(localized: "未来三周的课程自动写入日历")
         case .semester: return String(localized: "本学期所有剩余课程自动写入日历")
-        case .all: return String(localized: "教务系统能查询到的所有剩余课程写入日历")
+        case .all: return String(localized: "能查询到的所有剩余课程写入日历")
         }
     }
 }

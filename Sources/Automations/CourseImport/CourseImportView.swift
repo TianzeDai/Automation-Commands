@@ -59,7 +59,9 @@ struct CourseImportView: View {
                 TaskCard(
                     icon: "book.closed.fill",
                     title: String(localized: "录入课表"),
-                    subtitle: model.courseImportScope.detail,
+                    subtitle: model.courseImportUseAI
+                        ? String(format: String(localized: "%@ · AI 识别网页"), model.courseImportScope.detail)
+                        : model.courseImportScope.detail,
                     tint: CardPalette.blue.color,
                     accessory: {
                         HStack(spacing: 8) {

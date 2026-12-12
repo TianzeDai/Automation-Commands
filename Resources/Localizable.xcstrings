@@ -145,6 +145,22 @@
         }
       }
     },
+    "%@ · AI 识别网页": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ · AI page recognition"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ · AI 识别网页"
+          }
+        }
+      }
+    },
     "%@ · 准备读取": {
       "localizations": {
         "en": {
@@ -797,6 +813,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "AI 没有找到新的时间、地点或详细要求。"
+          }
+        }
+      }
+    },
+    "AI 识别网页": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AI page recognition"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AI 识别网页"
+          }
+        }
+      }
+    },
+    "AI 识别需要 DeepSeek API key，请先在“设置 → AI”中配置。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AI recognition needs a DeepSeek API key. Configure it in Settings → AI first."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AI 识别需要 DeepSeek API key，请先在“设置 → AI”中配置。"
           }
         }
       }
@@ -1597,6 +1645,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "保存待确认失败。"
+          }
+        }
+      }
+    },
+    "保存网页内容失败。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not save the page content."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存网页内容失败。"
           }
         }
       }
@@ -2413,6 +2477,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "可添加"
+          }
+        }
+      }
+    },
+    "可选，格式 2026-08-31。网页没有写周次起点时使用。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Optional, format 2026-08-31. Used when the page does not state the first week."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可选，格式 2026-08-31。网页没有写周次起点时使用。"
           }
         }
       }
@@ -3661,6 +3741,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "开始检索%@课程"
+          }
+        }
+      }
+    },
+    "开学第一周周一": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "First Monday of term"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "开学第一周周一"
           }
         }
       }
@@ -6769,6 +6865,22 @@
         }
       }
     },
+    "正在用 AI 识别课表…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Recognizing timetable with AI…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在用 AI 识别课表…"
+          }
+        }
+      }
+    },
     "正在等待电脑空闲 1 分钟后开始提取聊天记录。": {
       "localizations": {
         "en": {
@@ -6861,6 +6973,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "正在读取未来三周的重要事项…"
+          }
+        }
+      }
+    },
+    "正在读取课表网页…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reading timetable page…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在读取课表网页…"
           }
         }
       }
@@ -7889,6 +8017,22 @@
         }
       }
     },
+    "用隐藏浏览器读取页面，再由 AI 提取任意格式的课表；关闭则走教务系统接口。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reads the page in a hidden browser and lets AI extract timetables in any layout; turn off to use the academic-system API."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "用隐藏浏览器读取页面，再由 AI 提取任意格式的课表；关闭则走教务系统接口。"
+          }
+        }
+      }
+    },
     "登录": {
       "localizations": {
         "en": {
@@ -8593,6 +8737,70 @@
         }
       }
     },
+    "网址请填写你所在学校的课表页面。AI 识别会把网页文字发送给 DeepSeek；账号和密码仍只在登录窗口中输入。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter your school’s timetable page. AI recognition sends the page text to DeepSeek; credentials are still entered only in the login window."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "网址请填写你所在学校的课表页面。AI 识别会把网页文字发送给 DeepSeek；账号和密码仍只在登录窗口中输入。"
+          }
+        }
+      }
+    },
+    "网页加载失败：%@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Page load failed: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "网页加载失败：%@"
+          }
+        }
+      }
+    },
+    "网页加载超时，请确认网络和登录状态后重试。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Page load timed out; check your network and sign-in state and try again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "网页加载超时，请确认网络和登录状态后重试。"
+          }
+        }
+      }
+    },
+    "网页没有可读取的文字或表格，可能需要登录或页面还没加载完。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The page has no readable text or tables; it may need sign-in or is still loading."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "网页没有可读取的文字或表格，可能需要登录或页面还没加载完。"
+          }
+        }
+      }
+    },
     "翻到最后一页，等待平台确认": {
       "localizations": {
         "en": {
@@ -8829,6 +9037,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "聊天软件"
+          }
+        }
+      }
+    },
+    "能查询到的所有剩余课程写入日历": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Write all remaining courses that can be found"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "能查询到的所有剩余课程写入日历"
           }
         }
       }
@@ -9377,6 +9601,22 @@
         }
       }
     },
+    "请先在设置里填写有效的课表页面网址。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter a valid timetable page URL in Settings first."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请先在设置里填写有效的课表页面网址。"
+          }
+        }
+      }
+    },
     "请先输入 API key。": {
       "localizations": {
         "en": {
@@ -9613,6 +9853,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "读取最近 24 小时的聊天导出"
+          }
+        }
+      }
+    },
+    "读取网页并用 AI 识别": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Read page and recognize with AI"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "读取网页并用 AI 识别"
           }
         }
       }
