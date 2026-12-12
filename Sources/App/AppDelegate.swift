@@ -234,14 +234,15 @@ final class AutomationNotifier: NSObject, UNUserNotificationCenterDelegate {
         let content = UNMutableNotificationContent()
         content.title = result.ok ? String(localized: "课程录入完成") : String(localized: "课程录入失败")
         if result.ok {
-            var parts = [String(format: String(localized: "课程新增 %lld 项"), result.course_added),
-                         String(format: String(localized: "跳过 %lld 项"), result.course_skipped),
-                         String(format: String(localized: "考试新增 %lld 项"), result.exam_added)]
+            var parts = [String(format: String(localized: "课程 %lld 项"), result.course_added)]
+            if result.exam_added > 0 || !result.exams.isEmpty {
+                parts.append(String(format: String(localized: "考试 %lld 项"), result.exam_added))
+            }
             if !result.exams.isEmpty {
                 let names = result.exams.prefix(5).map { $0.title }.joined(separator: String(localized: "；"))
                 let more = result.exams.count > 5
                     ? String(format: String(localized: " 等 %lld 场"), result.exams.count) : ""
-                parts.append(String(format: String(localized: "考试：%@%@"), names, more))
+                parts.append(String(format: String(localized: "%@%@"), names, more))
             }
             content.body = parts.joined(separator: " · ")
         } else {

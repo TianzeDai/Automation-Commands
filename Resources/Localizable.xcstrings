@@ -241,6 +241,22 @@
         }
       }
     },
+    "%@%@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@%@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@%@"
+          }
+        }
+      }
+    },
     "%@–%@ 全天": {
       "localizations": {
         "en": {
@@ -8833,6 +8849,22 @@
         }
       }
     },
+    "考试 %lld 项": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld exams"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "考试 %lld 项"
+          }
+        }
+      }
+    },
     "考试录入": {
       "localizations": {
         "en": {
@@ -9873,6 +9905,22 @@
         }
       }
     },
+    "课程 %lld 项": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld courses"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "课程 %lld 项"
+          }
+        }
+      }
+    },
     "课程 URL": {
       "localizations": {
         "en": {
@@ -10013,6 +10061,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "课程录入完成"
+          }
+        }
+      }
+    },
+    "课程录入完成：课程 %lld 项，考试 %lld 项": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Course import complete: %lld courses, %lld exams"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "课程录入完成：课程 %lld 项，考试 %lld 项"
           }
         }
       }

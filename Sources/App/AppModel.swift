@@ -3389,7 +3389,7 @@ final class AppModel: ObservableObject {
                     self.restoreCourseWindowState()
                     if let result {
                         self.courseImportMessage = result.ok
-                            ? String(format: String(localized: "课程录入完成：课程新增 %lld 项，跳过 %lld 项，考试新增 %lld 项"), result.course_added, result.course_skipped, result.exam_added)
+                            ? String(format: String(localized: "课程录入完成：课程 %lld 项，考试 %lld 项"), result.course_added, result.exam_added)
                             : String(format: String(localized: "课程录入失败：%@"), result.message)
                         self.logEvent(self.courseImportMessage)
                         AutomationNotifier.shared.showCourseImportCompletion(result)
