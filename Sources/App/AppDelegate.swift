@@ -654,10 +654,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func showAboutPanel() {
+        let email = "tianzedai@icloud.com"
+        let text = "\(String(localized: "开发者"))：\(email)"
+        let credits = NSMutableAttributedString(
+            string: text,
+            attributes: [
+                .font: NSFont.systemFont(ofSize: 11),
+                .foregroundColor: NSColor.secondaryLabelColor
+            ]
+        )
+        if let range = text.range(of: email) {
+            credits.addAttributes([
+                .link: URL(string: "mailto:\(email)")!,
+                .foregroundColor: NSColor.linkColor
+            ], range: NSRange(range, in: text))
+        }
         NSApp.orderFrontStandardAboutPanel(options: [
             .applicationName: String(localized: "自动化指令"),
             .applicationVersion: "2.1",
-            .version: "2612.3"
+            .version: "2612.3",
+            .credits: credits
         ])
         NSApp.activate(ignoringOtherApps: true)
     }
