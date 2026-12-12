@@ -1,0 +1,469 @@
+// 自动化指令 · ScheduleBoard
+
+import AppKit
+import ApplicationServices
+import Combine
+import Foundation
+import IOKit
+import Security
+import SwiftUI
+import UserNotifications
+
+private func scheduleReportMatches(_ item: ScheduleEntry, query: String) -> Bool {
+    let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !text.isEmpty else { return true }
+    let haystack = [item.title, item.calendar ?? "", item.start ?? "", item.end ?? "",
+                    item.reason ?? "", item.source ?? "", item.alarm_note ?? "",
+                    item.requirements ?? "", item.evidence ?? ""].joined(separator: " ")
+    return haystack.localizedCaseInsensitiveContains(text)
+}
+
+/// Every future report entry, sorted; no 19:00 today/tomorrow switch.
+private func overviewScheduleEntries(report: ScheduleReport?, query: String) -> [ScheduleEntry] {
+    guard let report else { return [] }
+    let all = (report.today ?? []) + (report.tomorrow ?? []) + (report.day_after ?? [])
+        + report.created + report.updated
+    let now = Date()
+    var seen = Set<String>()
+    return all.filter { item in
+        guard scheduleReportMatches(item, query: query),
+              let start = item.startDate else { return false }
+        let end = item.endDate ?? start
+        guard end >= now else { return false }
+        return seen.insert(item.dayDedupKey).inserted
+    }.sorted { lhs, rhs in
+        let l = lhs.startDate ?? .distantFuture
+        let r = rhs.startDate ?? .distantFuture
+        if l == r { return lhs.title.localizedStandardCompare(rhs.title) == .orderedAscending }
+        return l < r
+    }
+}
+
+private func isDeadlineSchedule(_ item: ScheduleEntry) -> Bool {
+    item.isDeadlineLike
+        || item.title.contains("截止")
+        || item.title.uppercased().contains("DDL")
+}
+
+private func isTodayAllDaySchedule(_ item: ScheduleEntry, now: Date = Date()) -> Bool {
+    guard item.isAllDay, let start = item.startDate else { return false }
+    let cal = Calendar.current
+    let todayStart = cal.startOfDay(for: now)
+    guard let todayEnd = cal.date(byAdding: .day, value: 1, to: todayStart) else { return false }
+    let end = item.endDate ?? start
+    return start < todayEnd && end >= todayStart
+}
+
+/// 概览 rows: every today all-day schedule first, then exactly the next three
+/// timed, non-DDL schedules.  DDL rows are deliberately excluded; they live in
+/// the deadline countdown card below.
+private let overviewTimedLimit = 3
+
+private func overviewPresentationEntries(_ entries: [ScheduleEntry]) -> [ScheduleEntry] {
+    let nonDDL = entries.filter { !isDeadlineSchedule($0) }
+    let sort: (ScheduleEntry, ScheduleEntry) -> Bool = { lhs, rhs in
+        let l = lhs.startDate ?? .distantFuture
+        let r = rhs.startDate ?? .distantFuture
+        if l == r { return lhs.title.localizedStandardCompare(rhs.title) == .orderedAscending }
+        return l < r
+    }
+    let todayAllDay = nonDDL.filter { isTodayAllDaySchedule($0) }.sorted(by: sort)
+    let now = Date()
+    let timed = nonDDL.filter { item in
+        guard !item.isAllDay, item.hasSpecificClockTime,
+              let start = item.startDate else { return false }
+        return start >= now
+    }.sorted(by: sort)
+    return todayAllDay + Array(timed.prefix(overviewTimedLimit))
+}
+
+/// Deadline-style rows due in the next three days.  A row can be included even
+/// when its start is already past, as long as the deadline itself is ahead.
+private func deadlineScheduleEntries(report: ScheduleReport?, query: String) -> [ScheduleEntry] {
+    guard let report else { return [] }
+    let all = (report.today ?? []) + (report.tomorrow ?? []) + (report.day_after ?? [])
+        + report.created + report.updated
+    let now = Date()
+    let limit = now.addingTimeInterval(3 * 24 * 3600)
+    var seen = Set<String>()
+    return all.compactMap { item -> ScheduleEntry? in
+        guard scheduleReportMatches(item, query: query) else { return nil }
+        guard isDeadlineSchedule(item), let deadline = item.endDate ?? item.startDate,
+              deadline >= now, deadline <= limit else { return nil }
+        guard seen.insert(item.dayDedupKey).inserted else { return nil }
+        return item
+    }.sorted {
+        ($0.endDate ?? $0.startDate ?? .distantFuture)
+            < ($1.endDate ?? $1.startDate ?? .distantFuture)
+    }
+}
+
+struct ScheduleReportMiddle: View {
+    @EnvironmentObject private var model: AppModel
+
+    private var query: String {
+        model.searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func matches(_ item: ScheduleEntry) -> Bool {
+        scheduleReportMatches(item, query: query)
+    }
+
+    private var overviewDisplayEntries: [ScheduleEntry] {
+        overviewPresentationEntries(overviewScheduleEntries(report: model.scheduleReport, query: query))
+    }
+
+    private var ddlEntries: [ScheduleEntry] {
+        deadlineScheduleEntries(report: model.scheduleReport, query: query)
+    }
+
+    private var pending: [ScheduleEntry] {
+        (model.scheduleReport?.pending ?? []).filter(matches)
+    }
+
+    private var voluntary: [ScheduleEntry] {
+        (model.scheduleReport?.skipped ?? []).filter { matches($0) && $0.isVoluntaryEntry }
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                Button {
+                    model.scheduleReportCategory = "advice"
+                } label: {
+                    ReportInfoCard(icon: "sparkles", title: String(localized: "AI建议"),
+                                   value: model.adviceEnabled ? String(localized: "定时") : "",
+                                   tint: ScheduleBoardTheme.advice,
+                                   selected: model.scheduleReportCategory == "advice")
+                }
+                .buttonStyle(.plain)
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 14), GridItem(.flexible(), spacing: 14)],
+                          alignment: .leading, spacing: 14) {
+                    ScheduleCategoryCard(icon: "square.grid.2x2.fill", title: String(localized: "概述"), value: String(overviewDisplayEntries.count + ddlEntries.count), tint: ScheduleBoardTheme.overview,
+                                         selected: model.scheduleReportCategory == "overview") {
+                        model.scheduleReportCategory = "overview"
+                    }
+                    ScheduleCategoryCard(icon: "star.fill", title: String(localized: "重要事项"), value: String(model.upcomingExams.count), tint: ScheduleBoardTheme.matter,
+                                         selected: model.scheduleReportCategory == "matter") {
+                        model.scheduleReportCategory = "matter"
+                        model.reloadUpcomingExams()
+                    }
+                    ScheduleCategoryCard(icon: "exclamationmark.circle", title: String(localized: "待确认"), value: String(pending.count), tint: ScheduleBoardTheme.pending,
+                                         selected: model.scheduleReportCategory == "pending") {
+                        model.scheduleReportCategory = "pending"
+                    }
+                    ScheduleCategoryCard(icon: "person.crop.circle.badge.checkmark", title: String(localized: "需报名"), value: String(voluntary.count), tint: ScheduleBoardTheme.voluntary,
+                                         selected: model.scheduleReportCategory == "voluntary") {
+                        model.scheduleReportCategory = "voluntary"
+                    }
+                }
+                if let report = model.scheduleReport {
+                    Button {
+                        model.scheduleReportCategory = "run"
+                    } label: {
+                        ReportInfoCard(icon: "clock.arrow.circlepath", title: String(localized: "运行记录"),
+                                       value: HumanDate.dateTime(report.run_start),
+                                       tint: ScheduleBoardTheme.run,
+                                       selected: model.scheduleReportCategory == "run")
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, rightPageMargin)
+            .padding(.bottom, rightPageMargin)
+        }
+        .defaultScrollAnchor(.top)
+    }
+}
+
+struct ScheduleReportContent: View {
+    @EnvironmentObject private var model: AppModel
+
+    private var query: String {
+        model.searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func matches(_ item: ScheduleEntry) -> Bool {
+        scheduleReportMatches(item, query: query)
+    }
+
+    private var overviewEntries: [ScheduleEntry] {
+        overviewScheduleEntries(report: model.scheduleReport, query: query)
+    }
+
+    private var overviewDisplayEntries: [ScheduleEntry] {
+        overviewPresentationEntries(overviewEntries)
+    }
+
+    private var ddlEntries: [ScheduleEntry] {
+        deadlineScheduleEntries(report: model.scheduleReport, query: query)
+    }
+
+    private var pending: [ScheduleEntry] {
+        (model.scheduleReport?.pending ?? []).filter(matches)
+    }
+
+    private var voluntary: [ScheduleEntry] {
+        (model.scheduleReport?.skipped ?? []).filter { matches($0) && $0.isVoluntaryEntry }
+    }
+
+    private var visibleMatters: [UpcomingExam] {
+        guard !query.isEmpty else { return model.upcomingExams }
+        return model.upcomingExams.filter { matter in
+            [matter.title, matter.calendar, matter.start, matter.end, matter.kind.title]
+                .joined(separator: " ")
+                .localizedCaseInsensitiveContains(query)
+        }
+    }
+
+    /// 未来 14 天内（含今天尚未结束）的重要事项，用于页面顶部的倒计时卡片。
+    private var fourteenDayMatters: [UpcomingExam] {
+        let now = Date()
+        guard let limit = Calendar.current.date(byAdding: .day, value: 14, to: now) else { return [] }
+        return visibleMatters.filter { matter in
+            guard let start = matter.startDate else { return false }
+            let end = matter.endDate ?? start
+            return end >= now && start < limit
+        }
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                // 再审核的结果/失败原因原来只写进 @Published 字段、界面上没人读，
+                // 点完按钮像是什么都没发生。所有面板顶部都显示这条消息。
+                if !model.aiLookupNotice.isEmpty {
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: "sparkles")
+                            .font(.sectionCaption)
+                            .foregroundStyle(.secondary)
+                        Text(model.aiLookupNotice)
+                            .font(.sectionCaption)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 0)
+                        Button {
+                            model.aiLookupNotice = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.secondary)
+                    }
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 10))
+                }
+                switch model.scheduleReportCategory {
+                case "advice":
+                    AIAdvicePane()
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                case "pending":
+                    if pending.isEmpty {
+                        ContentUnavailableView("没有待确认", systemImage: "checkmark.seal", description: Text("当前没有需要确认的项目。"))
+                            .frame(maxWidth: .infinity, minHeight: 180)
+                    } else {
+                        ForEach(pending) { item in PendingScheduleInlineRow(item: item) }
+                    }
+                case "voluntary":
+                    if voluntary.isEmpty {
+                        ContentUnavailableView("没有需报名", systemImage: "person.crop.circle.badge.checkmark", description: Text("当前没有可重新加入的活动。"))
+                            .frame(maxWidth: .infinity, minHeight: 180)
+                    } else {
+                        ForEach(voluntary) { item in VoluntaryScheduleInlineRow(item: item) }
+                    }
+                case "run":
+                    if let report = model.scheduleReport {
+                        RunRecordPane(report: report)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                case "matter":
+                    if !fourteenDayMatters.isEmpty {
+                        MatterCountdownCard(matters: fourteenDayMatters)
+                    }
+                    if model.upcomingExamsLoading && model.upcomingExams.isEmpty {
+                        ProgressView("正在读取未来三周的重要事项…")
+                            .frame(maxWidth: .infinity, minHeight: 180)
+                    } else if let error = model.upcomingExamsError, model.upcomingExams.isEmpty {
+                        ContentUnavailableView("无法读取重要事项", systemImage: "star.fill",
+                                               description: Text(error))
+                            .frame(maxWidth: .infinity, minHeight: 180)
+                    } else if visibleMatters.isEmpty {
+                        ContentUnavailableView("未来三周没有重要事项", systemImage: "star.fill",
+                                               description: Text(query.isEmpty ? String(localized: "未来 21 天内没有检索到考试、会议或行程。") : String(localized: "没有匹配的重要事项。")))
+                            .frame(maxWidth: .infinity, minHeight: 180)
+                    } else {
+                        ForEach(visibleMatters) { matter in ImportantMatterRow(matter: matter) }
+                    }
+                default:
+                    // 概述：概览（今日全天在前、跳过 DDL）+ 截止事项倒计时。
+                    if !overviewDisplayEntries.isEmpty {
+                        OverviewCard(entries: overviewDisplayEntries)
+                    }
+                    if !ddlEntries.isEmpty {
+                        DDLCountdownCard(entries: ddlEntries)
+                    }
+                    if overviewDisplayEntries.isEmpty && ddlEntries.isEmpty {
+                        ContentUnavailableView("没有即将到来的日程", systemImage: "calendar",
+                                               description: Text(query.isEmpty ? String(localized: "日程报告里还没有未来的日程。") : String(localized: "没有匹配的日程内容。")))
+                            .frame(maxWidth: .infinity, minHeight: 180)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, rightPageMargin)
+            .padding(.bottom, rightPageMargin)
+        }
+        .defaultScrollAnchor(.top)
+        .id(model.scheduleReportCategory)
+    }
+}
+
+// MARK: - 运行记录
+
+/// 右栏卡片的统一外壳：32pt 图标列、14pt 内边距、22pt 连续圆角平面卡，
+/// 与看板其余右栏卡片保持同一套格式。
+struct ScheduleDetailCard<Accessory: View, Content: View>: View {
+    let icon: String
+    let title: String
+    let tint: Color
+    let accessory: Accessory
+    let content: Content
+
+    init(icon: String,
+         title: String,
+         tint: Color,
+         @ViewBuilder accessory: () -> Accessory,
+         @ViewBuilder content: () -> Content) {
+        self.icon = icon
+        self.title = title
+        self.tint = tint
+        self.accessory = accessory()
+        self.content = content()
+    }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            SchedulePaneIcon(symbol: icon, tint: tint)
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(title)
+                        .font(.glassCardTitle)
+                        .lineLimit(2)
+                    Spacer(minLength: 8)
+                    accessory
+                }
+                content
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .plainCard()
+    }
+}
+
+/// 中栏“运行记录”对应的右栏内容：上次运行时间、时间窗口、
+/// 以及上次运行实际写入日历的全部日程。
+struct RunRecordPane: View {
+    @EnvironmentObject private var model: AppModel
+    let report: ScheduleReport
+
+    private var tint: Color { ScheduleBoardTheme.run }
+
+    private var lastRunDate: Date? { HumanDate.parse(report.run_start) }
+
+    /// 和其余右栏卡片一样，在标题右侧用徽标显示这条记录的上下文。
+    private var lastRunBadge: String {
+        guard let lastRunDate else { return String(localized: "时间未知") }
+        let seconds = max(0, Date().timeIntervalSince(lastRunDate))
+        if seconds < 60 { return String(localized: "刚刚") }
+        if seconds < 3600 { return String(format: String(localized: "%lld 分钟前"), Int(seconds / 60)) }
+        if seconds < 86_400 { return String(format: String(localized: "%lld 小时前"), Int(seconds / 3600)) }
+        return String(format: String(localized: "%lld 天前"), Int(seconds / 86_400))
+    }
+
+    private var addedEntries: [ScheduleEntry] {
+        let query = model.searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return report.created }
+        return report.created.filter { scheduleReportMatches($0, query: query) }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            ScheduleDetailCard(icon: "clock.arrow.circlepath", title: String(localized: "上次运行时间"), tint: tint) {
+                SchedulePaneBadge(text: lastRunBadge)
+            } content: {
+                Text(HumanDate.dateTime(report.run_start))
+                    .font(.sectionCaption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            ScheduleDetailCard(icon: "calendar.badge.clock", title: String(localized: "时间窗口"), tint: tint) {
+                SchedulePaneBadge(text: String(localized: "24 小时"))
+            } content: {
+                Text(HumanDate.window(report.window))
+                    .font(.sectionCaption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            ScheduleDetailCard(icon: "calendar.badge.plus", title: String(localized: "上次运行添加的日程"), tint: tint) {
+                SchedulePaneBadge(text: String(format: String(localized: "共 %lld 项"), report.created.count))
+            } content: {
+                if report.created.isEmpty {
+                    Text("上次运行没有添加新的日程。")
+                        .font(.sectionCaption)
+                        .foregroundStyle(.secondary)
+                } else if addedEntries.isEmpty {
+                    Text("没有匹配的日程。")
+                        .font(.sectionCaption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    VStack(alignment: .leading, spacing: 10) {
+                        ForEach(addedEntries) { item in
+                            RunRecordAddedRow(item: item, tint: tint)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private struct RunRecordAddedRow: View {
+    let item: ScheduleEntry
+    let tint: Color
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            SchedulePaneIcon(symbol: ScheduleCategoryRule.symbol(for: item.calendar ?? "个人"),
+                             tint: tint)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(item.title)
+                    .font(.glassCardTitle)
+                    .lineLimit(2)
+                Text(HumanDate.range(start: item.start, end: item.end))
+                    .font(.sectionCaption)
+                    .foregroundStyle(.secondary)
+                if !item.suggestedLocation.isEmpty {
+                    HStack(alignment: .firstTextBaseline, spacing: 4) {
+                        Image(systemName: "mappin.and.ellipse")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                        Text(item.suggestedLocation)
+                            .font(.sectionCaption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                    }
+                }
+            }
+            Spacer(minLength: 8)
+            VStack(alignment: .trailing, spacing: 6) {
+                SchedulePaneBadge(text: item.calendar ?? String(localized: "日程"))
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}

@@ -1,0 +1,15 @@
+.DS_Store
+__pycache__/
+*.pyc
+*.pyo
+
+# 本机生成的编译工具与临时产物
+.build-tools/
+.build/
+build/
+dist/
+*.log
+
+# build.sh 每次都会重新编译的工具
+Scripts/Shared/bin/bgclick
+Scripts/Shared/bin/apphide

@@ -1,0 +1,34 @@
+#!/bin/zsh
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")" && pwd)"
+UI_SRC="/tmp/automated-commands-build/自动化指令.app"
+ENGINE_SRC="/tmp/automated-commands-build/自动化指令引擎.app"
+UI_DEST="$HOME/Applications/自动化指令.app"
+ENGINE_DEST="$HOME/Applications/自动化指令引擎.app"
+
+[[ -d "$UI_SRC" && -d "$ENGINE_SRC" ]] || { echo "先运行 ./build.sh" >&2; exit 1; }
+mkdir -p "$HOME/Applications" "$(dirname "$ENGINE_DEST")"
+
+case "$UI_DEST" in
+  "$HOME"/Applications/*.app) ;;
+  *) echo "拒绝删除不安全的路径：$UI_DEST" >&2; exit 1 ;;
+esac
+case "$ENGINE_DEST" in
+  "$HOME"/Applications/*.app) ;;
+  *) echo "拒绝删除不安全的路径：$ENGINE_DEST" >&2; exit 1 ;;
+esac
+
+rm -rf "$UI_DEST" "$ENGINE_DEST"
+ditto "$UI_SRC" "$UI_DEST"
+ditto "$ENGINE_SRC" "$ENGINE_DEST"
+xattr -cr "$UI_DEST" "$ENGINE_DEST"
+codesign --force --deep --sign - --requirements '=designated => identifier "com.automationcommands.app"' "$UI_DEST"
+codesign --verify --deep --strict --verbose=2 "$UI_DEST"
+codesign --force --deep --sign - --requirements '=designated => identifier "com.automationcommands.engine"' "$ENGINE_DEST"
+codesign --verify --deep --strict --verbose=2 "$ENGINE_DEST"
+rm -rf "$HOME/Documents/auto-command/data/自动化指令引擎.app"
+killall Dock 2>/dev/null || true
+
+echo "已安装 UI：$UI_DEST"
+echo "已安装引擎：$ENGINE_DEST"

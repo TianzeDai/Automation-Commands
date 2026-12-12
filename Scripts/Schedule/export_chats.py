@@ -1,0 +1,904 @@
+#!/usr/bin/env python3
+"""Export recent chat panes from WeChat/QQ/WeCom using the existing OCR/UIA toolkit.
+
+It only reads screens, clicks chat-list rows, and saves OCR text. It never sends
+messages or changes any chat. When an app is logged out it brings the login
+panel forward, tries an explicit login button, waits for the user to scan the
+QR code (up to --login-timeout seconds), and reports the failure per app.
+"""
+import argparse, datetime, json, re, shutil, signal, subprocess, time
+from pathlib import Path
+import uia
+
+ROOT = Path(__file__).resolve().parent
+APPS = {
+    "wechat": {"owner": "微信", "bundle": "wechat", "name": "微信"},
+    "qq": {"owner": "QQ", "bundle": "qq", "name": "QQ"},
+    "wecom": {"owner": "企业微信", "bundle": "wecom", "name": "企业微信"},
+}
+TIME_RE = re.compile(r'(今天|昨天|前天)?\s*(\d{1,2}):(\d{2})$')
+DATE_RE = re.compile(r'(\d{1,2})/(\d{1,2})$')
+SKIP_KEYWORDS = []
+PROGRESS_PATH = None
+LOGIN_TIMEOUT = 120
+# 无人值守：截图/OCR 不激活窗口；点击和滚动通过后台事件注入完成，
+# 不改变 WindowServer 前台 App。下面的 begin_focus/end_focus 仅作为
+# 辅助工具缺失时的兼容回退。
+UNATTENDED = False
+FOCUS_SWITCHES = 0
+RESTORE_STATE_PATH = None
+RESTORE_OWNER = ""
+BG_SESSION = None  # (pid, windowID, frame) for the active background input session
+
+
+def _install_stop_handlers():
+    """Restore the user's window/focus even when the UI stops the run."""
+    def _stop(signum, frame):
+        try:
+            stop_bg_session()
+        except Exception:
+            pass
+        try:
+            # 无人值守不移动任何窗口，也不激活任何 App：保持用户当前所在位置。
+            if RESTORE_STATE_PATH and not UNATTENDED:
+                restore_window_state(Path(RESTORE_STATE_PATH))
+        except Exception:
+            pass
+        try:
+            if (not UNATTENDED) and RESTORE_OWNER:
+                subprocess.run(["open", "-a", RESTORE_OWNER], capture_output=True, timeout=10)
+                # 聊天软件可能还处在一次激活动画里，稍后再还一次焦点。
+                time.sleep(0.8)
+                subprocess.run(["open", "-a", RESTORE_OWNER], capture_output=True, timeout=10)
+        except Exception:
+            pass
+        raise SystemExit(128 + signum)
+
+    signal.signal(signal.SIGTERM, _stop)
+    signal.signal(signal.SIGINT, _stop)
+
+# A scan-code/expired-session screen. These strings only appear while the app
+# is waiting for the user to log in, never in a normal chat window.
+LOGIN_TEXT_RE = re.compile(
+    r'扫码登录|扫一扫登录|二维码登录|手机扫码|使用手机|请使用微信|微信扫一扫|'
+    r'账号密码登录|密码登录|验证码登录|短信验证码|切换账号|重新登录|登录已过期|'
+    r'已在其他设备登录|已锁定|请解锁')
+# Buttons that can finish a login without a password prompt (saved account,
+# phone confirmation, etc.). We only click an exact label, never a menu item.
+LOGIN_BUTTON_LABELS = {
+    '登录', '登陆', '立即登录', '确认登录', '解锁', '进入微信', '进入企业微信',
+    '进入QQ', '进入 QQ', '进入',
+}
+# Text that only exists after the chat list has rendered. Used for narrow
+# windows where the login panel and a resized chat window are hard to tell
+# apart by size alone.
+CHAT_UI_MARKERS = {
+    'wechat': ('通讯录', '文件传输助手', '微信团队', '订阅号', '搜索', '聊天', '收藏', '朋友圈'),
+    'qq': ('联系人', '群聊', '消息', '搜索', '空间', '频道', '文件传输助手'),
+    'wecom': ('通讯录', '工作台', '消息', '文档', '日程', '搜索'),
+}
+
+
+def set_progress(state, app_key="", app_name="", chat="", page=0, remaining=None, message=""):
+    if not PROGRESS_PATH:
+        return
+    data = {
+        "state": state,
+        "app": app_key,
+        "app_name": app_name,
+        "chat": chat,
+        "page": page,
+        "updated": time.time(),
+    }
+    if remaining is not None:
+        data["remaining"] = remaining
+    if message:
+        data["message"] = message
+    try:
+        tmp = PROGRESS_PATH.with_suffix(".tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(PROGRESS_PATH)
+    except Exception:
+        pass
+
+def _user_is_active(threshold=1.0):
+    return UNATTENDED and uia.idle_seconds() < threshold
+
+
+def wait_until_user_idle(threshold=2.0, limit=600):
+    """In unattended mode, wait for a quiet moment before borrowing focus."""
+    if not UNATTENDED:
+        return True
+    deadline = time.time() + limit
+    while uia.idle_seconds() < threshold:
+        if time.time() > deadline:
+            return False
+        set_progress("waiting", message="等待电脑空闲后继续后台提取")
+        time.sleep(0.5)
+    return True
+
+
+def begin_focus(app_key):
+    """Borrow the foreground for a short UI interaction.
+
+    Returns ``(allowed, previous_owner)``. Outside unattended mode this is a
+    no-op: the existing foreground flow stays exactly as it was.
+
+    In unattended mode no application may ever be activated, not even as a
+    fallback.  Callers must use the background ``bg_*`` transport, or skip the
+    item; this function always refuses so a missing helper can never raise a
+    chat window above the user's work.
+    """
+    if UNATTENDED:
+        return False, ""
+    return True, ""
+
+
+def end_focus(previous_owner):
+    """Return the foreground to whatever the user was using.
+
+    Unattended runs never borrow focus, so they must never activate anything
+    here either.
+    """
+    if UNATTENDED or not previous_owner:
+        return
+    uia.activate_owner(previous_owner)
+    time.sleep(0.25)
+
+
+def background_window(app_key):
+    """Find an existing window without activating the app.
+
+    Unlike ``exact_window`` this also accepts windows that are on another
+    Space or behind other apps; ``screencapture -l<id>`` can still read them.
+    """
+    owner = APPS[app_key]["owner"]
+    ws = [w for w in uia.winlist().get("windows", [])
+          if w.get("owner") == owner and w.get("w", 0) >= 400 and w.get("h", 0) >= 300]
+    return max(ws, key=lambda w: w.get("w", 0) * w.get("h", 0)) if ws else None
+
+
+def start_bg_session(pid, wid, frame):
+    global BG_SESSION
+    BG_SESSION = (pid, wid, frame)
+    uia.bg_begin(pid, wid, frame)
+
+
+def stop_bg_session():
+    global BG_SESSION
+    if BG_SESSION is None:
+        return
+    pid, wid, frame = BG_SESSION
+    BG_SESSION = None
+    uia.bg_end(pid, wid, frame)
+
+
+# WeCom is used only as a message reader. These are service/tool entries in
+# the 消息 list, not chats that should ever be opened and scrolled.
+WECOM_NON_MESSAGE = re.compile(r'文档|邮件提醒|通知消息|应用提醒|行业资讯|智能机器人|工作台|微盘|会议|日程|待办')
+
+
+def _compact(value):
+    return re.sub(r'[^\u4e00-\u9fffA-Za-z0-9]', '', value).lower()
+
+
+def should_skip_chat(app_key, name):
+    compact = _compact(name)
+    for keyword in SKIP_KEYWORDS:
+        key = _compact(keyword)
+        if not key:
+            continue
+        if key in compact:
+            return True
+        # OCR often truncates long group names. For longer keywords, accept
+        # most 2-character fragments rather than requiring the full phrase.
+        if len(key) >= 6:
+            grams = [key[i:i+2] for i in range(0, len(key)-1, 2)]
+            hits = sum(1 for g in grams if g in compact)
+            if hits >= max(2, len(grams)-1):
+                return True
+    if app_key == "qq" and "年级" in name:
+        return True
+    if app_key == "wecom" and WECOM_NON_MESSAGE.search(name):
+        return True
+    return False
+
+
+
+
+def save_window_state(path):
+    info = uia.winlist()
+    state = {
+        "frontmost": info.get("frontmost", ""),
+        "windows": [
+            {k: w.get(k) for k in ("owner", "name", "pid", "id", "x", "y", "w", "h", "onscreen")}
+            for w in info.get("windows", []) if w.get("onscreen")
+        ],
+    }
+    path.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+    return state
+
+
+def restore_window_state(path, activate=True):
+    try:
+        state = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return
+    owner = state.get("frontmost", "")
+    # 无人值守不能激活任何 App：否则提取刚结束、进入整理时会突然把
+    # 原本记录的前台 App（常常就是自动化指令自己）拉到最前面。
+    if activate and owner:
+        subprocess.run(["open", "-a", owner], capture_output=True, timeout=20)
+    helper = ROOT / "bin" / "setwindowpositions"
+    if helper.exists():
+        subprocess.run([str(helper), str(path)], capture_output=True, timeout=20)
+
+
+def exact_window(owner):
+    ws = [w for w in uia.winlist().get("windows", [])
+          if w.get("onscreen") and w.get("owner") == owner and w.get("w", 0) >= 400 and w.get("h", 0) >= 300]
+    return max(ws, key=lambda w: w.get("w", 0) * w.get("h", 0)) if ws else None
+
+
+def focus_app(key):
+    app = APPS[key]
+    if UNATTENDED:
+        # Hard guard: no caller may foreground a chat app in unattended mode.
+        return background_window(key)
+    w = None
+    for attempt in range(2):
+        uia.focus(app["bundle"])
+        time.sleep(1.8)
+        w = exact_window(app["owner"])
+        if w:
+            return w
+        try:
+            subprocess.run(["open", "-b", uia.BIDS.get(app["bundle"], app["bundle"])], capture_output=True, timeout=15)
+        except Exception:
+            subprocess.run(["open", "-a", app["name"]], capture_output=True, timeout=15)
+        time.sleep(2.0)
+        w = exact_window(app["owner"])
+        if w:
+            return w
+        time.sleep(0.8)
+    return w
+
+
+def ocr_text(data):
+    return "\n".join(l.get("text", "") for l in data.get("lines", []))
+
+
+def find_login_window(app_key, owner, onscreen_only=True):
+    """Find the standalone login panel, which is smaller than the chat window.
+
+    ``onscreen_only=False`` also accepts a panel that sits on another Space or
+    behind other apps, which is what unattended mode needs: it may look at the
+    panel but must never raise it.
+    """
+    ws = [w for w in uia.winlist().get("windows", [])
+          if (w.get("onscreen") or not onscreen_only) and w.get("owner") == owner
+          and 200 <= w.get("w", 0) < 800 and 240 <= w.get("h", 0) < 800]
+    if not ws:
+        return None
+    # WeChat and WeCom use a ~280pt-wide panel; prefer it over other small
+    # windows (call popups, mini programs) that may share the process.
+    if app_key in ("wechat", "wecom"):
+        small = [w for w in ws if w.get("w", 0) <= 380]
+        if small:
+            return max(small, key=lambda w: w.get("w", 0) * w.get("h", 0))
+    return max(ws, key=lambda w: w.get("w", 0) * w.get("h", 0))
+
+
+def is_login_panel(app_key, data, win):
+    """Detect the standalone login panel without false positives.
+
+    Login words can legitimately appear inside a chat message (e.g. a service
+    account posting "登录已过期").  Chat chrome is therefore decisive: a window
+    that shows the chat list is a chat window even when such text is present.
+    A real login panel has no chat chrome; the narrow WeChat/WeCom QR panel can
+    even be blank in OCR and is recognised by its size.
+    """
+    w = win.get("w", 0)
+    compact = re.sub(r'\s+', '', ocr_text(data))
+    # Chat chrome is decisive.  A chat message can contain "重新登录" or
+    # "登录已过期"; without this guard the main window was treated as a login
+    # panel and the small WeChat login window was brought forward.
+    if any(marker in compact for marker in CHAT_UI_MARKERS.get(app_key, ())):
+        return False
+    login_hits = LOGIN_TEXT_RE.findall(compact)
+    if login_hits:
+        return True
+    # The ~280pt WeChat/WeCom QR panel can be completely blank in OCR; its
+    # size and lack of chat chrome are distinctive enough.
+    if app_key in ("wechat", "wecom") and w <= 380:
+        return True
+    if any(k in compact for k in ("登录", "登陆", "扫码", "二维码")):
+        return True
+    return False
+
+
+def window_logged_in(app_key, data, win):
+    """Decide whether an on-screen window is a usable chat window.
+
+    A large window is trusted even when OCR is sparse; a narrow one must show
+    the chat-list chrome, otherwise it is the login panel.
+    """
+    if is_login_panel(app_key, data, win):
+        return False
+    if win.get("w", 0) >= 500 and win.get("h", 0) >= 400:
+        return True
+    return any(marker in ocr_text(data) for marker in CHAT_UI_MARKERS.get(app_key, ()))
+
+
+def click_login_button(data, win):
+    """Click an explicit login/enter button, at most once per probe.
+
+    Unattended runs never touch login UI: a click could make the app create and
+    order another window above the user's work.
+    """
+    if UNATTENDED:
+        return False
+    scale = (data.get("width") or 0) / max(1, win.get("w", 0))
+    if not scale or scale <= 0:
+        scale = 2.0
+    for line in data.get("lines", []):
+        label = re.sub(r'[^\u4e00-\u9fffA-Za-z]', '', line.get("text", ""))
+        if label in LOGIN_BUTTON_LABELS:
+            x = win["x"] + (line["x"] + line["w"] / 2) / scale
+            y = win["y"] + (line["y"] + line["h"] / 2) / scale
+            uia.click(x, y, 1)
+            return True
+    return False
+
+
+def probe_window(w, path):
+    if not uia.capture(w["id"], str(path)):
+        return None
+    data = uia.ocr(str(path))
+    try:
+        path.unlink()
+    except OSError:
+        pass
+    return data
+
+
+def wait_for_login(app_key, timeout, outdir):
+    """Wait for the user to log in, and click a safe login button when present.
+
+    Returns ``(window, "ok")`` once a usable chat window appears, otherwise
+    ``(None, "login-timeout")`` or ``(None, "window-missing")``.
+
+    Outside unattended mode the login panel is brought to the front once, then
+    polled without stealing focus again, so the user can switch windows while
+    scanning the QR code.  In unattended mode nothing is ever activated or
+    clicked: only existing windows are inspected.  A closed app is not launched,
+    because the app itself may create and order a window.
+    """
+    app = APPS[app_key]
+    owner = app["owner"]
+    deadline = time.time() + timeout
+    clicked = 0
+    if UNATTENDED:
+        # Never touch the foreground. If neither a chat window nor a login
+        # panel exists, there is nothing to inspect and launching the app
+        # could raise its own window.
+        if not background_window(app_key) and not find_login_window(app_key, owner, onscreen_only=False):
+            return None, "window-missing"
+    else:
+        uia.focus(app["bundle"])
+        time.sleep(1.2)
+    set_progress("login", app_key, app["name"], "", remaining=timeout)
+    # The app may still be launching. Only report a login timeout after a
+    # window actually appeared; otherwise this is a missing-window failure.
+    appear_deadline = time.time() + 15
+    reopened = False
+    saw_window = False
+    saw_login_panel = False
+    while time.time() < deadline:
+        now = time.time()
+        if UNATTENDED:
+            main = background_window(app_key)
+            panel = find_login_window(app_key, owner, onscreen_only=False)
+        else:
+            main = exact_window(owner)
+            panel = find_login_window(app_key, owner)
+        saw_window = saw_window or bool(main or panel)
+        if not UNATTENDED and not saw_window and not reopened and now > appear_deadline - 10:
+            try:
+                subprocess.run(["open", "-b", uia.BIDS.get(app["bundle"], app["bundle"])],
+                               capture_output=True, timeout=15)
+            except Exception:
+                pass
+            reopened = True
+        if main:
+            data = probe_window(main, outdir / app_key / "login_probe.png")
+            # An empty OCR result can just mean the window is still rendering;
+            # keep polling instead of declaring success or failure.
+            if data and data.get("lines") and window_logged_in(app_key, data, main):
+                return main, "ok"
+        if panel and clicked < 2:
+            data = probe_window(panel, outdir / app_key / "login_panel.png")
+            if data and is_login_panel(app_key, data, panel):
+                saw_login_panel = True
+                # Unattended runs never interact with a login panel: clicking
+                # it could make the app create and order another window.
+                if not UNATTENDED and click_login_button(data, panel):
+                    clicked += 1
+                    time.sleep(1.8)
+        if not saw_window and now > appear_deadline:
+            return None, "window-missing"
+        remaining = max(0, int(deadline - time.time()))
+        set_progress("login", app_key, app["name"], "", remaining=remaining)
+        time.sleep(1.8)
+    return None, ("login-timeout" if saw_login_panel else "window-missing")
+
+
+def row_is_recent(text, now):
+    text = text.strip()
+    m = TIME_RE.search(text)
+    if m:
+        day, h, mi = m.groups()
+        h, mi = int(h), int(mi)
+        if h > 23 or mi > 59:
+            return None
+        offset = {"今天": 0, "昨天": 1, "前天": 2}.get(day or "今天", 0)
+        dt = (now - datetime.timedelta(days=offset)).replace(hour=h, minute=mi, second=0, microsecond=0)
+        if not day and dt > now + datetime.timedelta(minutes=5):
+            dt -= datetime.timedelta(days=1)
+        return dt
+    m = DATE_RE.search(text)
+    if m:
+        mo, da = map(int, m.groups())
+        try:
+            dt = now.replace(month=mo, day=da, hour=0, minute=0, second=0, microsecond=0)
+            if dt > now: dt = dt.replace(year=now.year - 1)
+            return dt
+        except Exception:
+            return None
+    return None
+
+
+def chat_rows(data, win, now, cutoff):
+    W = data.get("width", 0)
+    lines = data.get("lines", [])
+    left_max = W * 0.36
+    rows = []
+    seen_y = []
+    for l in lines:
+        if l["x"] > left_max or l["x"] < W * 0.02:
+            continue
+        dt = row_is_recent(l["text"], now)
+        if dt is None or dt < cutoff:
+            continue
+        y = l["y"] + l["h"] / 2
+        if any(abs(y - old) < 24 for old in seen_y):
+            continue
+        seen_y.append(y)
+        # title line above the list-row timestamp; fall back to timestamp line
+        candidates = []
+        for other in lines:
+            if other is l: continue
+            if other["x"] > left_max or other["x"] >= l["x"]: continue
+            if other["h"] < 18: continue
+            if not (l["y"] - 80 <= other["y"] <= l["y"] + 8): continue
+            if row_is_recent(other["text"], now) is not None: continue
+            if re.search(r'搜索|通讯录|收藏|文件传输|公众号|服务号', other["text"]): continue
+            candidates.append(other)
+        title_line = max(candidates, key=lambda o: o["y"]) if candidates else l
+        name = title_line["text"]
+        click_x = title_line["x"] + title_line["w"] / 2
+        rows.append({"y": y, "x": click_x, "time": dt, "name": name})
+    rows.sort(key=lambda r: r["y"])
+    return rows
+
+
+def visible_title(data, win):
+    W, H = data.get("width", 0), data.get("height", 0)
+    lines = [l for l in data.get("lines", []) if l["x"] > W * 0.25 and l["y"] < H * 0.12 and l["h"] > 20]
+    if not lines: return None
+    lines.sort(key=lambda l: (l["y"], -l["w"] * l["h"]))
+    return lines[0]["text"]
+
+
+def _frame(win):
+    return (win["x"], win["y"], win["w"], win["h"])
+
+
+def _background_ready(win):
+    return UNATTENDED and uia.bg_available() and bool(win.get("pid"))
+
+
+def save_chat(app_key, index, row, wid, win, outdir, cutoff, max_scrolls):
+    if _background_ready(win):
+        pid = win["pid"]
+        frame = _frame(win)
+        start_bg_session(pid, wid, frame)
+        try:
+            return _save_chat_active(app_key, index, row, wid, win, outdir, cutoff, max_scrolls, background=True)
+        finally:
+            stop_bg_session()
+    allowed, previous = begin_focus(app_key)
+    if not allowed:
+        reason = "无人值守需要后台点击组件，已跳过" if UNATTENDED else "用户正在使用电脑，已跳过"
+        return {"name": row.get("name", ""), "time": row["time"].isoformat(), "error": reason}
+    try:
+        return _save_chat_active(app_key, index, row, wid, win, outdir, cutoff, max_scrolls)
+    finally:
+        end_focus(previous)
+
+
+def _save_chat_active(app_key, index, row, wid, win, outdir, cutoff, max_scrolls, background=False):
+    set_progress("chat", app_key, APPS[app_key]["name"], row.get("name", ""))
+    chat_dir = outdir / app_key / f"chat_{index:02d}"
+    chat_dir.mkdir(parents=True, exist_ok=True)
+    # click the chat-list row on its left side
+    click_x = win["x"] + row.get("x", win["w"] * 0.13) / win.get("scale", 2.0)
+    click_y = win["y"] + row["y"] / (win.get("scale", 2.0))
+    if background:
+        uia.bg_click(win["pid"], wid, click_x, click_y, _frame(win))
+    else:
+        uia.click(click_x, click_y, 1)
+    time.sleep(2.5)
+    shot = chat_dir / "shot.png"
+    if not uia.capture(wid, str(shot)):
+        return {"name": row["name"], "time": row["time"].isoformat(), "error": "capture failed"}
+    data = uia.ocr(str(shot))
+    title = visible_title(data, win) or row["name"]
+    pane = [l for l in data.get("lines", []) if l["x"] > data.get("width", 0) * 0.30]
+    if len("\n".join(l["text"] for l in pane).strip()) < 20:
+        # the app was still activating; click the row once more
+        if background:
+            uia.bg_click(win["pid"], wid, click_x, click_y, _frame(win))
+        else:
+            uia.click(click_x, click_y, 1)
+        time.sleep(2.0)
+        uia.capture(wid, str(shot))
+        data = uia.ocr(str(shot))
+        title = visible_title(data, win) or row["name"]
+        pane = [l for l in data.get("lines", []) if l["x"] > data.get("width", 0) * 0.30]
+    (chat_dir / "frame_00.txt").write_text("\n".join(l["text"] for l in pane), encoding="utf-8")
+    # Scroll the message pane upward until the 24h cutoff, using the existing
+    # scroll_chat helper (it captures progressively older frames).
+    try:
+        import scroll_chat
+        x = win["x"] + win["w"] * 0.70
+        y = win["y"] + win["h"] * 0.60
+        xmin = data.get("width", 0) * 0.30
+        if background:
+            scroll_chat.run(wid, str(chat_dir / "scroll"), cutoff.isoformat(), x=x, y=y, dy=450,
+                            max_scrolls=max_scrolls, xmin=xmin,
+                            scroll_fn=lambda: uia.bg_scroll(win["pid"], wid, x, y, _frame(win), -4, 1))
+        else:
+            keep_going = (lambda: uia.idle_seconds() >= 1.0) if UNATTENDED else None
+            scroll_chat.run(wid, str(chat_dir / "scroll"), cutoff.isoformat(), x=x, y=y, dy=450,
+                            max_scrolls=max_scrolls, xmin=xmin, keep_going=keep_going)
+    except Exception as e:
+        (chat_dir / "scroll_error.txt").write_text(str(e), encoding="utf-8")
+    texts = []
+    for p in sorted(chat_dir.glob("frame_*.txt")):
+        texts.append(p.read_text(encoding="utf-8"))
+    for p in sorted(chat_dir.glob("scroll/f*.txt")):
+        texts.append(p.read_text(encoding="utf-8"))
+    transcript = "\n\n".join(texts)
+    (chat_dir / "transcript.txt").write_text(transcript, encoding="utf-8")
+    meta = {
+        "app": APPS[app_key]["name"],
+        "chat": title,
+        "list_name": row["name"],
+        "last_activity": row["time"].isoformat(),
+        "cutoff": cutoff.isoformat(),
+        "transcript_chars": len(transcript),
+        "source": "screen-ocr",
+    }
+    (chat_dir / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+    # Keep only the transcript and metadata; raw screenshots are dev artifacts.
+    shutil.rmtree(chat_dir / "scroll", ignore_errors=True)
+    for p in chat_dir.glob("shot.png"): p.unlink(missing_ok=True)
+    for p in chat_dir.glob("frame_*.txt"): p.unlink(missing_ok=True)
+    return meta
+
+
+def _export_app(app_key, outdir, now, cutoff, max_chats, max_scrolls, dry, max_pages=8, login_timeout=None):
+    login_timeout = login_timeout if login_timeout is not None else LOGIN_TIMEOUT
+    app_name = APPS[app_key]["name"]
+    set_progress("app", app_key, app_name, "")
+    (outdir / app_key).mkdir(parents=True, exist_ok=True)
+    resume_owner = uia.frontmost() if UNATTENDED else ""
+    login_focused = False
+
+    def restore_resume_owner():
+        # 无人值守从不激活任何 App，因此也没有需要归还的焦点。
+        if UNATTENDED and login_focused and resume_owner:
+            uia.activate_owner(resume_owner)
+
+    if UNATTENDED:
+        w = background_window(app_key)
+        if not w:
+            # The user explicitly selected this app, so a closed app must be
+            # opened too. Use LaunchServices' background open (`open -g`):
+            # it starts the app without activating it or ordering its windows.
+            set_progress("app", app_key, app_name, "")
+            print(f"[{app_key}] launching in background", flush=True)
+            uia.open_background(APPS[app_key]["bundle"])
+            # ~20s, in fixed steps so tests that stub sleep stay instant.
+            for _ in range(33):
+                time.sleep(0.6)
+                w = background_window(app_key)
+                if w:
+                    break
+    else:
+        w = focus_app(app_key)
+    shot = outdir / app_key / "window.png"
+    data = None
+    if w:
+        w = dict(w)
+        w["scale"] = 2.0
+        # Give a freshly opened window a few seconds to render before deciding
+        # that it is a login panel.
+        for _ in range(5):
+            if uia.capture(w["id"], str(shot)):
+                data = uia.ocr(str(shot))
+                if data.get("width"):
+                    w["scale"] = data["width"] / w["w"]
+                if data.get("lines"):
+                    break
+            time.sleep(1.5)
+    readable = bool(data and data.get("lines"))
+    if w and not readable and w.get("w", 0) >= 700 and w.get("h", 0) >= 500:
+        # A large chat window whose text cannot be read usually means the
+        # screen-recording permission is missing, not that the user logged out.
+        restore_resume_owner()
+        return {"app": app_name,
+                "error": f"无法读取{app_name}窗口，请检查“屏幕录制”权限"}
+    # Not logged in: there is no chat window at all, or the window on screen is
+    # the scan-code / expired-session panel instead of a chat list.
+    if not w or not readable or not window_logged_in(app_key, data, w):
+        set_progress("login", app_key, app_name, "", remaining=login_timeout)
+        login_focused = not UNATTENDED
+        w, reason = wait_for_login(app_key, login_timeout, outdir)
+        if not w:
+            if reason == "window-missing":
+                set_progress("error", app_key, app_name, "window not found")
+                print(f"[{app_key}] window not found", flush=True)
+                restore_resume_owner()
+                return {"app": app_name, "error": f"未找到{app_name}窗口"}
+            set_progress("login-failed", app_key, app_name, "", remaining=0,
+                         message=f"{app_name}未登录")
+            print(f"[{app_key}] login not completed after {login_timeout}s", flush=True)
+            restore_resume_owner()
+            return {
+                "app": app_name,
+                "login_required": True,
+                "login_timeout": login_timeout,
+                "error": f"{app_name}未登录，已等待 {login_timeout} 秒仍未完成登录",
+            }
+        w = dict(w)
+        w["scale"] = 2.0
+        if not uia.capture(w["id"], str(shot)):
+            restore_resume_owner()
+            return {"app": app_name, "error": "capture failed"}
+        data = uia.ocr(str(shot))
+        if data.get("width"):
+            w["scale"] = data["width"] / w["w"]
+        # Leave the "login" state right away so the app can show that waiting
+        # finished even if this app happens to have no recent chats.
+        set_progress("app", app_key, app_name, "")
+    if app_key == "wecom":
+        # The WeCom window can open on the WorkBuddy/workbench page. Click the
+        # left-side 消息 entry so the chat list is visible before OCR.
+        msg = [l for l in data.get("lines", []) if "消息" in l["text"] and l["x"] < data.get("width", 0) * 0.25 and l["y"] < data.get("height", 0) * 0.4]
+        if msg:
+            m = msg[0]
+            click_x = w["x"] + (m["x"] + m["w"] / 2) / w["scale"]
+            click_y = w["y"] + (m["y"] + m["h"] / 2) / w["scale"]
+            if _background_ready(w):
+                start_bg_session(w["pid"], w["id"], _frame(w))
+                try:
+                    uia.bg_click(w["pid"], w["id"], click_x, click_y, _frame(w))
+                    time.sleep(2.0)
+                finally:
+                    stop_bg_session()
+            else:
+                allowed, previous = begin_focus(app_key)
+                if allowed:
+                    try:
+                        uia.click(click_x, click_y, 1)
+                        time.sleep(2.0)
+                    finally:
+                        end_focus(previous)
+            uia.capture(w["id"], str(shot))
+            data = uia.ocr(str(shot))
+            (outdir / app_key / "window_ocr.json").write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    # Every app remembers its list scroll position. Reset to the newest
+    # conversation before starting, otherwise a previously opened app can
+    # begin halfway down the list and export zero "recent" chats.
+    if _background_ready(w):
+        start_bg_session(w["pid"], w["id"], _frame(w))
+        try:
+            for _ in range(6):
+                uia.bg_scroll(w["pid"], w["id"], w["x"] + w["w"] * 0.22,
+                              w["y"] + w["h"] * 0.50, _frame(w), 8, 1)
+                time.sleep(0.15)
+        finally:
+            stop_bg_session()
+    else:
+        allowed, previous = begin_focus(app_key)
+        if allowed:
+            try:
+                for _ in range(6):
+                    uia.scroll(w["x"] + w["w"] * 0.22, w["y"] + w["h"] * 0.50, 800, 1)
+                    time.sleep(0.15)
+            finally:
+                end_focus(previous)
+    time.sleep(0.5)
+    uia.capture(w["id"], str(shot))
+    data = uia.ocr(str(shot))
+    (outdir / app_key / "window_ocr.json").write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    results = []
+    seen = set()
+    rows_seen = 0
+    direction = -600  # wheel down: toward older conversations in the list
+    for page in range(max_pages):
+        rows = chat_rows(data, w, now, cutoff)
+        new_rows = []
+        for row in rows:
+            key = (row["name"], row["time"].isoformat())
+            if key in seen: continue
+            seen.add(key); new_rows.append(row)
+        new_rows = new_rows[:max(0, max_chats - rows_seen)]
+        filtered_rows = []
+        for row in new_rows:
+            if should_skip_chat(app_key, row["name"]):
+                print(f"  skip filtered chat: {row['name']}", flush=True)
+            else:
+                filtered_rows.append(row)
+        new_rows = filtered_rows
+        print(f"[{app_key}] page {page + 1}: {len(new_rows)} new recent chat rows", flush=True)
+        if not new_rows:
+            break
+        for row in new_rows:
+            rows_seen += 1
+            print(f"  {rows_seen:02d} {row['name']} {row['time']:%m-%d %H:%M}", flush=True)
+            if dry: continue
+            try:
+                results.append(save_chat(app_key, rows_seen, row, w["id"], w, outdir, cutoff, max_scrolls))
+                set_progress("app", app_key, APPS[app_key]["name"], "")
+            except Exception as e:
+                results.append({"name": row["name"], "time": row["time"].isoformat(), "error": str(e)})
+                set_progress("error", app_key, APPS[app_key]["name"], str(e)[:80])
+                print("    error", e, flush=True)
+        oldest = min(r["time"] for r in rows)
+        if oldest < cutoff or rows_seen >= max_chats:
+            break
+        # Scroll the chat list toward older conversations and OCR the next page.
+        if _background_ready(w):
+            start_bg_session(w["pid"], w["id"], _frame(w))
+            try:
+                uia.bg_scroll(w["pid"], w["id"], w["x"] + w["w"] * 0.22,
+                              w["y"] + w["h"] * 0.50, _frame(w), -6, 1)
+            finally:
+                stop_bg_session()
+        else:
+            allowed, previous = begin_focus(app_key)
+            if not allowed:
+                break
+            try:
+                uia.scroll(w["x"] + w["w"] * 0.22, w["y"] + w["h"] * 0.50, direction, 1)
+            finally:
+                end_focus(previous)
+        time.sleep(0.9)
+        if not uia.capture(w["id"], str(shot)): break
+        data = uia.ocr(str(shot))
+    for p in (outdir / app_key).glob("window*"):
+        if p.is_file(): p.unlink(missing_ok=True)
+    restore_resume_owner()
+    return {"app": APPS[app_key]["name"], "rows": rows_seen, "chats": results}
+
+
+def export_app(app_key, outdir, now, cutoff, max_chats, max_scrolls, dry, max_pages=8, login_timeout=None):
+    """Export one app while preserving the state it was in before the run.
+
+    Unattended rule for every selected app:
+      * 没开启   -> 后台启动，提取完再收起来，不弹到前台
+      * 在后台   -> 继续后台，不抬升窗口
+      * 在前台   -> 保持前台，不把它压下去
+      * 任何情况下都不抢用户当前 App 的焦点
+    """
+    if not UNATTENDED or dry:
+        return _export_app(app_key, outdir, now, cutoff, max_chats, max_scrolls,
+                           dry, max_pages, login_timeout)
+    original = uia.app_state(app_key)
+    if original == "hidden":
+        # 上一次收起来的 App，先放出来才点得动；可见性变化不会抢前台。
+        uia.show_app(app_key)
+    try:
+        return _export_app(app_key, outdir, now, cutoff, max_chats, max_scrolls,
+                           dry, max_pages, login_timeout)
+    finally:
+        if original in ("not-running", "hidden"):
+            # 用户在这期间自己切过去了：不要把他正在看的窗口收走。
+            if uia.frontmost() != APPS[app_key]["owner"]:
+                try:
+                    uia.hide_app(app_key)
+                except Exception:
+                    pass
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--apps", default="wechat,qq,wecom")
+    ap.add_argument("--out", default="")
+    ap.add_argument("--max-chats", type=int, default=60)
+    ap.add_argument("--max-scrolls", type=int, default=40)
+    ap.add_argument("--max-pages", type=int, default=12)
+    ap.add_argument("--skip-keywords", default="")
+    ap.add_argument("--login-timeout", type=int, default=LOGIN_TIMEOUT)
+    ap.add_argument("--progress", default="")
+    ap.add_argument("--unattended", action="store_true")
+    ap.add_argument("--dry", action="store_true")
+    args = ap.parse_args()
+    global SKIP_KEYWORDS, PROGRESS_PATH, UNATTENDED
+    SKIP_KEYWORDS = [x.strip() for x in args.skip_keywords.split(",") if x.strip()]
+    UNATTENDED = args.unattended
+    now = datetime.datetime.now()
+    cutoff = now - datetime.timedelta(hours=24)
+    stamp = now.strftime("%Y-%m-%d_%H%M%S")
+    outdir = Path(args.out) if args.out else (ROOT.parent / "chatlogs" / stamp)
+    outdir.mkdir(parents=True, exist_ok=True)
+    PROGRESS_PATH = Path(args.progress) if args.progress else (outdir / ".progress.json")
+    set_progress("starting")
+    report = {
+        "run_start": now.isoformat(),
+        "cutoff": cutoff.isoformat(),
+        "login_timeout": args.login_timeout,
+        "login_failures": [],
+        "unattended": args.unattended,
+        "apps": {},
+    }
+    state_path = outdir / ".window_state.json"
+    state = None
+    global RESTORE_STATE_PATH, RESTORE_OWNER
+    _install_stop_handlers()
+    if not args.dry:
+        state = save_window_state(state_path)
+        RESTORE_STATE_PATH = state_path
+        RESTORE_OWNER = state.get("frontmost", "")
+        report["window_state_before"] = {
+            "frontmost": state.get("frontmost", ""),
+            "windows": len(state.get("windows", [])),
+        }
+    try:
+        for key in [a.strip() for a in args.apps.split(",") if a.strip()]:
+            if key not in APPS:
+                continue
+            # Always attempt every selected app in the user's card order. A
+            # failure in one app (window missing, OCR error, etc.) must not
+            # prevent the remaining apps from being extracted.
+            set_progress("app", key, APPS[key]["name"], "")
+            try:
+                result = export_app(key, outdir, now, cutoff, args.max_chats, args.max_scrolls,
+                                    args.dry, args.max_pages, args.login_timeout)
+                report["apps"][key] = result
+                if result.get("login_required"):
+                    report["login_failures"].append(result.get("app") or APPS[key]["name"])
+            except Exception as exc:
+                print(f"[{key}] app extraction failed: {exc}", flush=True)
+                set_progress("error", key, APPS[key]["name"], str(exc)[:120])
+                report["apps"][key] = {"app": APPS[key]["name"], "error": str(exc)}
+    finally:
+        if not args.dry:
+            # 无人值守模式不恢复/移动窗口：提取和整理都在后台完成，
+            # 用户把窗口放在哪里就保持在哪里。
+            if not UNATTENDED:
+                restore_window_state(state_path)
+            state_path.unlink(missing_ok=True)
+        RESTORE_STATE_PATH = None
+        RESTORE_OWNER = ""
+    report["focus_switches"] = FOCUS_SWITCHES
+    (outdir / "export_report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+    set_progress("finished")
+    print(json.dumps({"outdir": str(outdir), "report": report}, ensure_ascii=False, indent=2))
+
+
+if __name__ == "__main__":
+    main()

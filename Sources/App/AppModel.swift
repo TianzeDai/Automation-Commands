@@ -1,0 +1,3731 @@
+// 自动化指令 · AppModel
+
+import AppKit
+import ApplicationServices
+import Combine
+import Foundation
+import IOKit
+import Security
+import SwiftUI
+import UserNotifications
+
+@MainActor
+final class AppModel: ObservableObject {
+    static let scheduleCategoryConfigURL = URL(
+        fileURLWithPath: AppPaths.dataDirectory + "/schedule_category_settings.json")
+
+    private let defaults = UserDefaults.standard
+    private var timer: Timer?
+    private var dailyTimer: Timer?
+    private var dailyInquiryKey: String?
+    private var dailyInquiryWorkItem: DispatchWorkItem?
+    private var dockTimer: Timer?
+    private var dailyActivity: NSObjectProtocol?
+    private var statusTask: URLSessionDataTask?
+    private var isFetching = false
+    private var lastStatusKey = ""
+    private var lastIncompleteKey = ""
+    private var lastLoginKey = ""
+    private var engineWasRunning = false
+    private var courseWindowStatePath: String?
+    let scheduleProcessBox = AutomationProcessBox()
+    let courseImportProcessBox = AutomationProcessBox()
+
+    @Published var selection: Page? = .site(.mooc) {
+        didSet {
+            guard selection != oldValue else { return }
+            if selection == .scheduleReport { scheduleReportCategory = "overview" }
+            handleSelectionChange(selection)
+        }
+    }
+    @Published var selectedPlatform: Site = .mooc
+    @Published var moocVideo: Bool = true { didSet { save(moocVideo, "native_moocVideo") } }
+    @Published var moocDoc: Bool = true { didSet { save(moocDoc, "native_moocDoc") } }
+    @Published var yktVideo: Bool = true { didSet { save(yktVideo, "native_yktVideo") } }
+    @Published var moocSpeed: Double = 1.5 { didSet { save(moocSpeed, "native_moocSpeed") } }
+    @Published var yktSpeed: Double = 1 { didSet { save(yktSpeed, "native_yktSpeed") } }
+    @Published var moocUseSafari = true { didSet { save(moocUseSafari, "native_moocUseSafari") } }
+    @Published var yktUseSafari = true { didSet { save(yktUseSafari, "native_yktUseSafari") } }
+    @Published var moocDiscover = false
+    @Published var yktDiscover = false
+    @Published var hiddenMoocVideo = false
+    @Published var hiddenMoocDoc = false
+    @Published var hiddenYktVideo = false
+    @Published var hiddenMoocUseSafari = true
+    @Published var hiddenYktUseSafari = true
+    @Published var discoveryMessage = ""
+    @Published var discoveryRunning = false
+    @Published var discoverySite: Site = .mooc
+    @Published var directMode = false
+    /// 应用内浏览器执行 AI 讨论（不打开 Safari）
+    @Published var discussionMode = false
+    private var discussionRunner: DiscussionInAppRunner?
+    private var directRunner: DirectWebRunner?
+    @Published var discoveredMoocCourses: [Course] = []
+    @Published var discoveredYktCourses: [Course] = []
+    private var discoveryRunner: CourseDiscovery?
+    @Published var selectedCourseURLs: [String: String] = [:] { didSet { defaults.set(selectedCourseURLs, forKey: "native_courseURLs") } }
+    @Published var customCourses: [Course] = [] { didSet { saveCourses() } }
+    @Published var status: EngineStatus?
+    @Published var events: [StatusEvent] = []
+    @Published var showCustomCourse = false
+    @Published var deepSeekKeyDraft = ""
+    @Published var hasDeepSeekKey = false
+    @Published var aiTestMessage = ""
+    @Published var aiTesting = false
+    @Published var aiUsage = AIUsageSummary.empty
+    @Published var aiBalance: AIBalanceSnapshot?
+    @Published var aiStatsLoading = false
+    @Published var aiStatsError = ""
+    @Published var aiStatsRefreshedAt: Date?
+    @Published var cacheMessage = ""
+    @Published var runningCourseName: String?
+    @Published var reportText = ""
+    @Published var reportSelectedCourse = ""
+    @Published var scheduleReport: ScheduleReport?
+    @Published var upcomingExams: [UpcomingExam] = []
+    @Published var upcomingExamsLoading = false
+    @Published var upcomingExamsError: String?
+    @Published var adviceEnabled = false
+    @Published var adviceFrequency: AIAdviceFrequency = .weekly
+    @Published var adviceNextFire: Date?
+    @Published var adviceContent: AIAdviceContent?
+    @Published var adviceLoading = false
+    @Published var adviceError: String?
+    private var adviceTimer: Timer?
+    private var adviceReady = false
+    @Published var scheduleRunning = false
+    @Published var scheduleCancelled = false
+    @Published var notificationsAuthorized: Bool?
+    @Published var accessibilityTrusted = AccessibilityPermission.trusted
+    @Published var schedulePhase: SchedulePhase = .idle
+    @Published var scheduleStageIndex = 0
+    @Published var scheduleStageStartedAt: Date?
+    @Published var progressClock = Date()
+    @Published var progressFinishing = false
+    private var progressFinishStartValue: Double = 0
+    private var progressFinishStartedAt: Date?
+    @Published var courseImportRunning = false
+    @Published var courseImportPhase = "fetch"
+    @Published var courseImportStageStartedAt: Date?
+    @Published var courseImportMessage = ""
+    @Published var aiLookupItemID: String?
+    @Published var aiLookupMessage = ""
+    /// 只在出错或不能开始时给看板顶部的提示；成功结果直接体现在卡片里。
+    @Published var aiLookupNotice = ""
+    @Published var examAILookupMessages: [String: String] = [:]
+    /// 课表页面网址由用户填写；代码里不预置任何学校的地址。
+    @Published var courseImportURL = "" {
+        didSet { defaults.set(courseImportURL, forKey: "native_courseImportURL") }
+    }
+    @Published var courseImportLoggedIn = false
+    private var courseImportCookieHeader = ""
+    @Published var courseImportScheduleEnabled = true { didSet { save(courseImportScheduleEnabled, "native_courseImportScheduleEnabled") } }
+    @Published var courseImportExamEnabled = true { didSet { save(courseImportExamEnabled, "native_courseImportExamEnabled") } }
+    @Published var courseImportScope: CourseImportScope = .threeWeeks {
+        didSet { defaults.set(courseImportScope.rawValue, forKey: "native_courseImportScope") }
+    }
+    @Published var courseImportAutoEnabled = false { didSet { save(courseImportAutoEnabled, "native_courseImportAutoEnabled") } }
+    @Published var courseImportWeekday = 2 { didSet { defaults.set(courseImportWeekday, forKey: "native_courseImportWeekday") } }
+    @Published var courseImportTime: Date = Calendar.current.date(bySettingHour: 8, minute: 0, second: 0, of: Date()) ?? Date() {
+        didSet { defaults.set(courseImportTime.timeIntervalSince1970, forKey: "native_courseImportTime") }
+    }
+    @Published var courseImportTaskOrder: [String] = ["schedule", "exam", "auto", "time"] {
+        didSet { defaults.set(courseImportTaskOrder, forKey: "native_courseImportTaskOrder") }
+    }
+    // 开始运行时冻结的课程录入选项。监视器始终显示本次运行真正使用的选项，
+    // 运行中再改卡片不会让长条文案与实际执行内容不一致。
+    @Published private(set) var courseImportRunScope: CourseImportScope?
+    @Published private(set) var courseImportRunScheduleEnabled = true
+    @Published private(set) var courseImportRunExamEnabled = true
+    private var courseImportCancelled = false
+    private var courseImportTimer: Timer?
+    private var courseImportProgressTimer: Timer?
+    private var aiLookupProcess: Process?
+    private var courseImportLastWeek = ""
+    @Published var scheduleLiveApp = ""
+    @Published var scheduleLiveChat = ""
+    @Published var scheduleLiveState = ""
+    @Published var scheduleLiveRemaining = 0
+    @Published var scheduleLiveMessage = ""
+    private let chatLoginTimeout = 120
+    /// 无人值守运行前用户正在用的 App；只有登录窗口真正抢过前台时，
+    /// 停止/结束时才把它还回去；后台点击和滚动不会改变前台。
+    private var scheduleResumeApplication: NSRunningApplication?
+    private var scheduleProgressTimer: Timer?
+    private var dailyRunKeyInProgress: String?
+    private var delayedScheduleWorkItem: DispatchWorkItem?
+    private var scheduleDelayTimer: Timer?
+    @Published var scheduleDelayedRunDate: Date?
+    @Published var scheduleDelayRemainingMinutes = 0
+    @Published var scheduleMessage = "" {
+        didSet {
+            let text = scheduleMessage.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { return }
+            // No page banner anywhere: route the message to Notification Center.
+            // 消息正文本身已经是本地化后的语言，所以这里要拿同一语言的词去匹配。
+            let eventWord = String(localized: "日程")
+            let calendarWord = String(localized: "日历")
+            let lowered = text.lowercased()
+            let title = (lowered.contains(eventWord.lowercased())
+                         || lowered.contains(calendarWord.lowercased()))
+                ? eventWord
+                : String(localized: "聊天日程提取")
+            AutomationNotifier.shared.showNotice(title: title, body: text)
+            scheduleMessage = ""
+        }
+    }
+    @Published var scheduleExtractChats = true {
+        didSet {
+            if scheduleExtractChats && !scheduleOrganizeRecords {
+                scheduleOrganizeRecords = true
+            }
+            // 「无人值守」依附于「提取聊天记录」：母卡取消勾选时子卡必须回到未勾选。
+            if !scheduleExtractChats { scheduleUnattended = false }
+        }
+    }
+    /// 聊天窗口在后台提取：截图、点击、滚动都不激活聊天 App，也不改变前台窗口。
+    /// 只有勾选「提取聊天记录」时才允许勾选。
+    @Published var scheduleUnattended = false {
+        didSet {
+            if scheduleUnattended && !scheduleExtractChats {
+                scheduleUnattended = false
+                return
+            }
+            save(scheduleUnattended, "native_scheduleUnattended")
+        }
+    }
+    @Published var extractWechat = true { didSet { save(extractWechat, "native_extractWechat") } }
+    @Published var extractQQ = true { didSet { save(extractQQ, "native_extractQQ") } }
+    @Published var extractWecom = true { didSet { save(extractWecom, "native_extractWecom") } }
+    @Published var scheduleOrganizeRecords = true {
+        didSet {
+            if scheduleExtractChats && !scheduleOrganizeRecords {
+                scheduleOrganizeRecords = true
+            }
+        }
+    }
+    /// 内置自动化的顺序，由 `sidebarOrder` 同步而来；也是「可添加」货架和
+    /// 未安装内置自动化的回退顺序。菜单、监视器、设置页和自动化中心不应
+    /// 直接用它拼接已安装列表。
+    @Published var automationOrder: [String] = ["mooc", "yuketang", "schedule", "courseImport"] {
+        didSet { defaults.set(automationOrder, forKey: "native_automationOrder") }
+    }
+    /// 用户拖动后的唯一顺序来源：内置自动化（`builtin:<id>`）和外部自动化包
+    /// （`package:<id>`）混排。启动时会补全缺失条目并同步 `automationOrder`；
+    /// 侧栏、菜单、监视器、设置页和自动化中心「已安装」都从这里派生。
+    @Published var sidebarOrder: [String] = [] {
+        didSet { defaults.set(sidebarOrder, forKey: "native_sidebarOrder") }
+    }
+    @Published var enabledAutomations: Set<String> = ["mooc", "yuketang", "schedule", "courseImport"] {
+        didSet { defaults.set(Array(enabledAutomations).sorted(), forKey: "native_enabledAutomations") }
+    }
+    /// 已安装的自动化。未安装的不会出现在侧栏 / 菜单 / 监视器里，脚本文件也会被搬到
+    /// ~/Documents/auto-command/Uninstalled 下（重新添加时搬回来）。
+    @Published var installedAutomations: Set<String> = ["mooc", "schedule", "courseImport"] {
+        didSet { defaults.set(Array(installedAutomations).sorted(), forKey: "native_installedAutomations") }
+    }
+    /// 设备文件夹里已经添加进来的外部自动化（~/Documents/auto-command/Automations）。
+    @Published var installedPackages: [AutomationPackage] = []
+    /// 设备文件夹里还没添加、以及被卸载到 Uninstalled 的外部自动化。
+    @Published var availablePackages: [AutomationPackage] = []
+    /// 安装 / 卸载的进行中状态与错误提示。
+    @Published var automationBusyIDs: Set<String> = []
+    @Published var automationInstallMessage = ""
+    /// 额外加入的自动化搜索文件夹（App 自带的 Automations 目录始终参与搜索）。
+    @Published var automationFolderPaths: [String] = [] {
+        didSet { defaults.set(automationFolderPaths, forKey: "native_automationFolders") }
+    }
+    /// 自动化中心的搜索框内容。
+    @Published var automationSearchText = ""
+    @Published var scheduleDailyEnabled: Bool = false { didSet { save(scheduleDailyEnabled, "native_scheduleDailyEnabled") } }
+    @Published var chatFilterKeywords: String = "" { didSet { save(chatFilterKeywords, "native_chatFilterKeywords") } }
+    @Published var scheduleDailyTime: Date = Date() { didSet { defaults.set(scheduleDailyTime.timeIntervalSince1970, forKey: "native_scheduleDailyTime") } }
+    @Published var scheduleDraftDates: [String: Date] = [:]
+    @Published var scheduleDraftEndDates: [String: Date] = [:]
+    @Published var scheduleDraftCategories: [String: String] = [:]
+    @Published var scheduleDraftLocations: [String: String] = [:]
+    @Published var scheduleCategoryRules: [ScheduleCategoryRule] = ScheduleCategoryRule.defaults
+    @Published var scheduleCalendarTitles: [String] = []
+    @Published var scheduleCalendarLoading = false
+    @Published var scheduleCalendarAccessMessage = ""
+    @Published var scheduleReportCategory = "overview"
+    @Published var cardColors: [String: String] = [:] {
+        didSet { defaults.set(cardColors, forKey: "native_cardColors") }
+    }
+    @Published var cardIcons: [String: String] = [:] {
+        didSet { defaults.set(cardIcons, forKey: "native_cardIcons") }
+    }
+    @Published var cardIconSearch = ""
+    @Published var cardIconCategory: CardSymbolCategory = .communication
+    @Published var cardEditorKey: String?
+    @Published var editingSchedule: ScheduleEntry?
+    @Published var scheduleEditTitle = ""
+    @Published var scheduleEditStart = Date()
+    @Published var scheduleEditEnd = Date()
+    @Published var scheduleEditCategory = "个人"
+    @Published var scheduleEditLocation = ""
+    @Published var searchText = ""
+    @Published var layoutMode: TaskLayout = .grid
+    @Published var aiDiscussion = false
+    @Published var discussionScope: DiscussionScope = .teacher {
+        didSet { defaults.set(discussionScope.rawValue, forKey: "native_discussionScope") }
+    }
+    /// 讨论区里显示的用户名，只用于判断“我是否已经回复过”。默认留空，
+    /// 由用户在自己的设置里填写，不预置任何人的真实姓名。
+    @Published var discussionDisplayName: String = "" {
+        didSet { defaults.set(discussionDisplayName, forKey: "native_discussionDisplayName") }
+    }
+    @Published var moocTaskOrder: [String] = ["course", "discover", "video", "doc", "speed", "browser", "ai"] {
+        didSet { defaults.set(moocTaskOrder, forKey: "native_moocTaskOrder") }
+    }
+    @Published var yktTaskOrder: [String] = ["course", "discover", "video", "speed", "browser"] {
+        didSet { defaults.set(yktTaskOrder, forKey: "native_yktTaskOrder") }
+    }
+    @Published var scheduleTaskOrder: [String] = ["extract", "unattended", "wechat", "qq", "wecom", "organize", "daily", "time"] {
+        didSet { defaults.set(scheduleTaskOrder, forKey: "native_scheduleTaskOrder") }
+    }
+    // 开始运行时冻结的聊天日程选项，供监视器显示本次运行的实际范围。
+    @Published private(set) var scheduleRunExtractChats = true
+    @Published private(set) var scheduleRunOrganizeRecords = true
+    @Published private(set) var scheduleRunUnattended = false
+    @Published private(set) var scheduleRunApps: [String] = []
+    @Published var alertMessage: String? {
+        didSet {
+            guard let text = alertMessage?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !text.isEmpty else { return }
+            // The app has no page alert dialogs; show it as a system notification.
+            AutomationNotifier.shared.showNotice(title: String(localized: "自动化指令"), body: text)
+            alertMessage = nil
+        }
+    }
+    let customDraft = CustomCourseDraft()
+
+    static let defaultMoocOrder = ["course", "discover", "video", "doc", "speed", "browser", "ai"]
+    static let defaultYktOrder = ["course", "discover", "video", "speed", "browser"]
+
+    private static func normalizeOrder(_ saved: [String]?, fallback: [String]) -> [String] {
+        guard let saved else { return fallback }
+        var result = saved.filter { fallback.contains($0) }
+        for item in fallback where !result.contains(item) { result.append(item) }
+        return result
+    }
+
+    // 课程列表只来自用户在「自动检索课程」里实时检索到的结果
+    // （`native_moocDiscovered` / `native_yktDiscovered`）以及手动添加的课程。
+    // 这里刻意不再保留任何内置课程清单。
+
+    init() {
+        CalendarService.shared.start()
+        AIWebLookupService.shared.start()
+        loadScheduleCategoryRules()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+            self?.refreshScheduleCalendars()
+        }
+        if let v = defaults.object(forKey: "native_moocVideo") as? Bool { moocVideo = v }
+        if let v = defaults.object(forKey: "native_moocDoc") as? Bool { moocDoc = v }
+        if let v = defaults.object(forKey: "native_yktVideo") as? Bool { yktVideo = v }
+        if let v = defaults.object(forKey: "native_moocUseSafari") as? Bool { moocUseSafari = v }
+        if let raw = defaults.string(forKey: "native_discussionScope"),
+           let scope = DiscussionScope(rawValue: raw) { discussionScope = scope }
+        discussionDisplayName = defaults.string(forKey: "native_discussionDisplayName") ?? ""
+        if let v = defaults.object(forKey: "native_yktUseSafari") as? Bool { yktUseSafari = v }
+        if let v = defaults.object(forKey: "native_moocSpeed") as? Double { moocSpeed = v }
+        if let v = defaults.object(forKey: "native_yktSpeed") as? Double {
+            yktSpeed = [1.0, 1.25, 1.5, 2.0].contains(v) ? v : 1
+        }
+        if let d = defaults.dictionary(forKey: "native_courseURLs") as? [String: String] {
+            selectedCourseURLs = d
+        }
+        // 旧版本在检索失败时会把内置课程清单写进偏好设置，界面上看起来像是
+        // “已经检索过”。升级后一次性清掉这份种子数据，之后只认实时检索结果。
+        if defaults.integer(forKey: "native_courseDiscoverySchema") < 2 {
+            defaults.removeObject(forKey: "native_moocDiscovered")
+            defaults.removeObject(forKey: "native_yktDiscovered")
+            defaults.set(2, forKey: "native_courseDiscoverySchema")
+        }
+        if let data = defaults.data(forKey: "native_moocDiscovered"),
+           let decoded = try? JSONDecoder().decode([Course].self, from: data) { discoveredMoocCourses = decoded }
+        if let data = defaults.data(forKey: "native_yktDiscovered"),
+           let decoded = try? JSONDecoder().decode([Course].self, from: data) { discoveredYktCourses = decoded }
+        if discoveredMoocCourses.isEmpty && discoveredYktCourses.isEmpty {
+            discoveryMessage = String(localized: "课程列表已改为实时检索，请先运行“自动检索课程”。")
+        }
+        if let data = defaults.data(forKey: "native_customCourses"),
+           let decoded = try? JSONDecoder().decode([Course].self, from: data) {
+            customCourses = decoded
+        }
+        hasDeepSeekKey = defaults.bool(forKey: "native_hasDeepSeekKey")
+        aiUsage = AIUsageLedger.today()
+        scheduleDailyEnabled = defaults.bool(forKey: "native_scheduleDailyEnabled")
+        automationOrder = Self.normalizeOrder(defaults.stringArray(forKey: "native_automationOrder"), fallback: ["mooc", "yuketang", "schedule", "courseImport"])
+        sidebarOrder = defaults.stringArray(forKey: "native_sidebarOrder") ?? []
+        if let savedEnabled = defaults.stringArray(forKey: "native_enabledAutomations") {
+            enabledAutomations = Set(savedEnabled.filter { ["mooc", "yuketang", "schedule", "courseImport"].contains($0) })
+        }
+        if let savedFolders = defaults.stringArray(forKey: "native_automationFolders") {
+            automationFolderPaths = savedFolders
+        }
+        if let savedInstalled = defaults.stringArray(forKey: "native_installedAutomations") {
+            installedAutomations = Set(savedInstalled.filter { ["mooc", "yuketang", "schedule", "courseImport"].contains($0) })
+        } else {
+            // 首次使用「自动化中心」：先把雨课堂留作未安装，作为安装/卸载的试水。
+            installedAutomations = ["mooc", "schedule", "courseImport"]
+        }
+        if !defaults.bool(forKey: "native_courseImportSeeded") {
+            enabledAutomations.insert("courseImport")
+            defaults.set(true, forKey: "native_courseImportSeeded")
+        }
+        chatFilterKeywords = defaults.string(forKey: "native_chatFilterKeywords") ?? ""
+        if let v = defaults.object(forKey: "native_extractWechat") as? Bool { extractWechat = v }
+        if let v = defaults.object(forKey: "native_extractQQ") as? Bool { extractQQ = v }
+        if let v = defaults.object(forKey: "native_extractWecom") as? Bool { extractWecom = v }
+        if defaults.object(forKey: "native_scheduleUnattended") as? Bool == true { scheduleUnattended = true }
+        if let t = defaults.object(forKey: "native_scheduleDailyTime") as? Double {
+            scheduleDailyTime = Date(timeIntervalSince1970: t)
+        }
+        if let saved = defaults.dictionary(forKey: "native_cardColors") as? [String: String] {
+            cardColors = saved
+        }
+        if let saved = defaults.dictionary(forKey: "native_cardIcons") as? [String: String] {
+            cardIcons = saved
+        }
+        UNUserNotificationCenter.current().getNotificationSettings { settings in
+            let allowed = settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional
+            DispatchQueue.main.async {
+                self.defaults.set(settings.authorizationStatus.rawValue, forKey: "native_notificationAuth")
+                self.notificationsAuthorized = allowed
+            }
+        }
+        moocTaskOrder = Self.normalizeOrder(defaults.stringArray(forKey: "native_moocTaskOrder"), fallback: Self.defaultMoocOrder)
+        yktTaskOrder = Self.normalizeOrder(defaults.stringArray(forKey: "native_yktTaskOrder"), fallback: Self.defaultYktOrder)
+        if !moocTaskOrder.contains("course") { moocTaskOrder.insert("course", at: 0) }
+        if !yktTaskOrder.contains("course") { yktTaskOrder.insert("course", at: 0) }
+        let savedScheduleOrder = defaults.stringArray(forKey: "native_scheduleTaskOrder")
+        scheduleTaskOrder = Self.normalizeOrder(savedScheduleOrder, fallback: ["extract", "unattended", "wechat", "qq", "wecom", "organize", "daily", "time"])
+        // 旧版本没有「无人值守」：首次升级时把它放在「提取聊天记录」后面，
+        // 而不是排到整列末尾。只迁移一次，之后完全尊重用户的拖动顺序。
+        if !defaults.bool(forKey: "native_scheduleUnattendedOrderMigrated") {
+            if let extractIndex = scheduleTaskOrder.firstIndex(of: "extract") {
+                scheduleTaskOrder.removeAll { $0 == "unattended" }
+                scheduleTaskOrder.insert("unattended", at: min(extractIndex + 1, scheduleTaskOrder.count))
+            }
+            defaults.set(true, forKey: "native_scheduleUnattendedOrderMigrated")
+        }
+        if let savedURL = defaults.string(forKey: "native_courseImportURL"), !savedURL.isEmpty { courseImportURL = savedURL }
+        // 钥匙串在 ad-hoc 重签后可能弹授权框；放到后台读，避免卡住启动。
+        // 旧版本留下的账号/密码只清理一次，不再每次启动都访问钥匙串。
+        let needsLegacyKeychainCleanup = !defaults.bool(forKey: "native_legacyKeychainCleaned")
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let cookie = CourseImportSessionKeychain.read() ?? ""
+            if needsLegacyKeychainCleanup {
+                PlatformCredentialKeychain.delete("mooc")
+                PlatformCredentialKeychain.delete("yuketang")
+                CourseImportKeychain.delete()
+            }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if needsLegacyKeychainCleanup {
+                    self.defaults.set(true, forKey: "native_legacyKeychainCleaned")
+                    self.defaults.removeObject(forKey: "native_moocAccount")
+                    self.defaults.removeObject(forKey: "native_yktAccount")
+                    self.defaults.removeObject(forKey: "native_courseImportAccount")
+                }
+                self.courseImportCookieHeader = cookie
+                self.courseImportLoggedIn = !cookie.isEmpty
+            }
+        }
+        if defaults.object(forKey: "native_courseImportScheduleEnabled") != nil { courseImportScheduleEnabled = defaults.bool(forKey: "native_courseImportScheduleEnabled") }
+        if defaults.object(forKey: "native_courseImportExamEnabled") != nil { courseImportExamEnabled = defaults.bool(forKey: "native_courseImportExamEnabled") }
+        if let raw = defaults.string(forKey: "native_courseImportScope"), let scope = CourseImportScope(rawValue: raw) {
+            courseImportScope = scope
+        }
+        courseImportAutoEnabled = defaults.bool(forKey: "native_courseImportAutoEnabled")
+        if defaults.object(forKey: "native_courseImportWeekday") != nil { courseImportWeekday = defaults.integer(forKey: "native_courseImportWeekday") }
+        if let t = defaults.object(forKey: "native_courseImportTime") as? Double { courseImportTime = Date(timeIntervalSince1970: t) }
+        courseImportLastWeek = defaults.string(forKey: "native_courseImportLastWeek") ?? ""
+        courseImportTaskOrder = Self.normalizeOrder(
+            defaults.stringArray(forKey: "native_courseImportTaskOrder"),
+            fallback: ["schedule", "exam", "auto", "time"])
+        defaults.set(courseImportTaskOrder, forKey: "native_courseImportTaskOrder")
+        loadAdviceSettings()
+        for site in Site.allCases {
+            let valid = courses(for: site).contains { $0.url == selectedCourseURLs[site.rawValue] }
+            if !valid, let first = courses(for: site).first {
+                selectedCourseURLs[site.rawValue] = first.url
+            }
+        }
+        let timer = Timer(timeInterval: 1.5, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.refreshStatus() }
+        }
+        timer.tolerance = 0.3
+        RunLoop.main.add(timer, forMode: .common)
+        self.timer = timer
+        let dockTimer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                if self.scheduleRunning || self.courseImportRunning {
+                    self.progressClock = Date()
+                }
+                DockProgressController.shared.update(self.currentTopBarProgress?.value)
+            }
+        }
+        dockTimer.tolerance = 0.15
+        RunLoop.main.add(dockTimer, forMode: .common)
+        self.dockTimer = dockTimer
+        startDailyTimer()
+        startCourseImportTimer()
+        // 外部包要先读进内存，侧栏顺序和冷启动默认页才能包含它们。
+        reloadAutomationPackages()
+        // 冷启动默认进入侧栏里用户排序后的第一个自动化。
+        if let first = sidebarAutomations.first, let page = page(for: first) {
+            selection = page
+        }
+        normalizeSelection()
+        syncAutomationFiles()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+            self?.refreshStatus()
+        }
+    }
+
+    deinit {
+        timer?.invalidate()
+        dockTimer?.invalidate()
+        dailyTimer?.invalidate()
+        scheduleProgressTimer?.invalidate()
+        courseImportTimer?.invalidate()
+        courseImportProgressTimer?.invalidate()
+        adviceTimer?.invalidate()
+        if let dailyActivity { ProcessInfo.processInfo.endActivity(dailyActivity) }
+    }
+
+    /// 已安装的全部自动化（内置 + 外部包），严格按用户拖动后的侧栏顺序。
+    /// 监控卡片、自动化中心「已安装」、设置页和菜单都必须从这里取顺序，
+    /// 不能各自用 `automationOrder` + `installedPackages` 拼接，否则外部包
+    /// 和内置自动化的相对顺序会跟用户拖动的不一致。
+    var installedAutomationEntries: [SidebarAutomation] {
+        let builtins = automationOrder
+            .filter { installedAutomations.contains($0) }
+            .map { SidebarAutomation(kind: .builtin($0)) }
+        let packages = installedPackages.map { SidebarAutomation(kind: .package($0)) }
+        let available = builtins + packages
+        let byID = Dictionary(available.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var ordered = sidebarOrder.compactMap { byID[$0] }
+        for entry in available where !ordered.contains(where: { $0.id == entry.id }) {
+            if case .builtin = entry.kind,
+               let firstPackage = ordered.firstIndex(where: {
+                   if case .package = $0.kind { return true }
+                   return false
+               }) {
+                ordered.insert(entry, at: firstPackage)
+            } else {
+                ordered.append(entry)
+            }
+        }
+        return ordered
+    }
+
+    /// 侧栏「所有自动化」：在完整顺序上只显示启用的内置自动化；外部包全部显示。
+    var sidebarAutomations: [SidebarAutomation] {
+        installedAutomationEntries.filter { entry in
+            switch entry.kind {
+            case .builtin(let id): return enabledAutomations.contains(id)
+            case .package: return true
+            }
+        }
+    }
+
+    /// 菜单和监视器使用的内置自动化顺序。直接继承侧栏顺序，保证三处一致。
+    var visibleAutomationOrder: [String] {
+        sidebarAutomations.compactMap { entry -> String? in
+            guard case .builtin(let id) = entry.kind else { return nil }
+            return id
+        }
+    }
+
+    /// 设置页「自动化项目」使用的已安装内置顺序（包含已禁用项）。
+    var installedBuiltinOrder: [String] {
+        installedAutomationEntries.compactMap { entry -> String? in
+            guard case .builtin(let id) = entry.kind else { return nil }
+            return id
+        }
+    }
+
+    /// 没安装的内置自动化（自动化中心「可添加」用）。
+    var uninstalledBuiltinOrder: [String] {
+        automationOrder.filter { !installedAutomations.contains($0) }
+    }
+
+    /// 把已安装条目的顺序固化成完整列表，并把内置相对顺序同步回
+    /// `automationOrder`。启动、安装、卸载和拖动后都调用，避免某处只保存
+    /// 了部分条目（例如旧的 sidebarOrder 缺少 MOOC）造成各页面顺序分叉。
+    func normalizeAutomationOrder() {
+        let complete = installedAutomationEntries.map(\.id)
+        if sidebarOrder != complete {
+            sidebarOrder = complete
+        }
+        let builtinIDs = installedAutomationEntries.compactMap { entry -> String? in
+            guard case .builtin(let id) = entry.kind else { return nil }
+            return id
+        }
+        let installed = Set(installedAutomations)
+        var iterator = builtinIDs.makeIterator()
+        automationOrder = automationOrder.map { id in
+            installed.contains(id) ? (iterator.next() ?? id) : id
+        }
+    }
+
+    /// 拖动排序后写回侧栏顺序，并统一刷新所有页面的顺序来源。
+    func moveSidebarAutomations(fromOffsets source: IndexSet, toOffset destination: Int) {
+        var entries = sidebarAutomations
+        entries.move(fromOffsets: source, toOffset: destination)
+        sidebarOrder = entries.map(\.id)
+        normalizeAutomationOrder()
+    }
+
+    /// 侧栏条目对应的页面：内置自动化走 `page(for:)`，外部包走自己的说明页。
+    func page(for entry: SidebarAutomation) -> Page? {
+        switch entry.kind {
+        case .builtin(let id): return page(for: id)
+        case .package(let package): return .externalAutomation(package.id)
+        }
+    }
+
+    func isInstalled(_ id: String) -> Bool { installedAutomations.contains(id) }
+
+    /// 侧栏 / 菜单 / 监视器统一用这个图标：默认是自动化自己的符号，
+    /// 用户在监视器卡片里改过之后，三处会一起变。
+    func automationIcon(_ id: String) -> String {
+        cardIcon(automationSymbol(id), key: "monitor.\(automationName(id))")
+    }
+
+    func automationSubtitle(_ id: String) -> String {
+        switch id {
+        case "mooc": return String(localized: "慕课视频、文档与讨论")
+        case "yuketang": return String(localized: "雨课堂视频与文档")
+        case "schedule": return String(localized: "从聊天记录里提取日程")
+        case "courseImport": return String(localized: "把课表与考试写进日历")
+        default: return ""
+        }
+    }
+
+    // MARK: - 安装 / 卸载
+
+    func installAutomation(_ id: String) {
+        guard !automationBusyIDs.contains(id) else { return }
+        automationBusyIDs.insert(id)
+        automationInstallMessage = ""
+        DispatchQueue.global(qos: .userInitiated).async {
+            let error = AutomationInstallStore.installBuiltin(id)
+            DispatchQueue.main.async {
+                self.automationBusyIDs.remove(id)
+                if let error {
+                    self.automationInstallMessage = error
+                    return
+                }
+                self.installedAutomations.insert(id)
+                self.enabledAutomations.insert(id)
+                self.normalizeAutomationOrder()
+                self.normalizeSelection()
+            }
+        }
+    }
+
+    func uninstallAutomation(_ id: String) {
+        guard !automationBusyIDs.contains(id) else { return }
+        if case .site(let site)? = selection, site.rawValue == id {
+            stopEverything()
+        } else if selection == .schedule && id == "schedule" {
+            stopEverything()
+        } else if selection == .courseImport && id == "courseImport" {
+            stopEverything()
+        }
+        automationBusyIDs.insert(id)
+        automationInstallMessage = ""
+        DispatchQueue.global(qos: .userInitiated).async {
+            let error = AutomationInstallStore.uninstallBuiltin(id)
+            DispatchQueue.main.async {
+                self.automationBusyIDs.remove(id)
+                if let error {
+                    self.automationInstallMessage = error
+                    return
+                }
+                self.installedAutomations.remove(id)
+                self.enabledAutomations.remove(id)
+                self.normalizeAutomationOrder()
+                if self.page(for: id) == self.selection {
+                    self.selection = .automationCenter
+                }
+                self.normalizeSelection()
+            }
+        }
+    }
+
+    func installPackage(_ package: AutomationPackage) {
+        guard !automationBusyIDs.contains(package.id) else { return }
+        automationBusyIDs.insert(package.id)
+        automationInstallMessage = ""
+        DispatchQueue.global(qos: .userInitiated).async {
+            let error = AutomationInstallStore.installPackage(package)
+            DispatchQueue.main.async {
+                self.automationBusyIDs.remove(package.id)
+                if let error { self.automationInstallMessage = error }
+                self.reloadAutomationPackages()
+            }
+        }
+    }
+
+    func uninstallPackage(_ package: AutomationPackage) {
+        guard !automationBusyIDs.contains(package.id) else { return }
+        if case .externalAutomation(let name)? = selection, name == package.id {
+            self.selection = .automationCenter
+        }
+        automationBusyIDs.insert(package.id)
+        automationInstallMessage = ""
+        DispatchQueue.global(qos: .userInitiated).async {
+            let error = AutomationInstallStore.uninstallPackage(package)
+            DispatchQueue.main.async {
+                self.automationBusyIDs.remove(package.id)
+                if let error { self.automationInstallMessage = error }
+                self.reloadAutomationPackages()
+                self.normalizeSelection()
+            }
+        }
+    }
+
+    func reloadAutomationPackages() {
+        installedPackages = AutomationInstallStore.scanInstalledPackages()
+        let installedIDs = Set(installedPackages.map(\.id))
+        availablePackages = AutomationInstallStore
+            .scanAvailablePackages(in: automationSearchFolders)
+            .filter { !installedIDs.contains($0.id) }
+        normalizeAutomationOrder()
+    }
+
+    /// 所有参与搜索的文件夹：App 自带目录 + 用户额外添加的目录。
+    var automationSearchFolders: [URL] {
+        automationFolderPaths.map { URL(fileURLWithPath: $0, isDirectory: true) }
+    }
+
+    var builtinAutomationFolder: String {
+        AutomationInstallStore.automationsDirectory.path
+    }
+
+    /// 系统原生的文件夹选择面板，用来扩大自动化的搜索范围。
+    func addAutomationFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = true
+        panel.prompt = String(localized: "添加")
+        panel.message = String(localized: "选择包含自动化项目的文件夹")
+        guard panel.runModal() == .OK else { return }
+        for url in panel.urls {
+            let path = url.standardizedFileURL.path
+            guard path != builtinAutomationFolder,
+                  !automationFolderPaths.contains(path) else { continue }
+            automationFolderPaths.append(path)
+        }
+        reloadAutomationPackages()
+    }
+
+    func removeAutomationFolder(_ path: String) {
+        automationFolderPaths.removeAll { $0 == path }
+        reloadAutomationPackages()
+    }
+
+    /// 启动时把 App 包里的脚本和「已安装」状态对齐（例如上一次卸载过雨课堂）。
+    func syncAutomationFiles() {
+        let installed = installedAutomations
+        DispatchQueue.global(qos: .utility).async {
+            AutomationInstallStore.reconcileBuiltins(installed: installed)
+        }
+    }
+
+    /// 名称走 String Catalog：中文原文就是 key，英文由 xcstrings 提供译文。
+    func automationName(_ id: String) -> String {
+        switch id {
+        case "mooc": return String(localized: "中国大学MOOC")
+        case "yuketang": return String(localized: "长江雨课堂")
+        case "schedule": return String(localized: "聊天日程提取")
+        case "courseImport": return String(localized: "课程录入")
+        default: return id
+        }
+    }
+
+    /// 只用 macOS 系统符号（SF Symbols），不引入自绘图标。
+    func automationSymbol(_ id: String) -> String {
+        switch id {
+        case "mooc": return "play.rectangle"
+        case "yuketang": return "building.columns"
+        case "schedule": return "calendar.badge.clock"
+        case "courseImport": return "book.closed"
+        default: return "gearshape"
+        }
+    }
+
+    func selectPage(_ newValue: Page?) {
+        selection = newValue
+    }
+
+    /// 选中副作用统一放在 `selection` 的 `didSet` 里，菜单栏选页只改 `selection`。
+    private func handleSelectionChange(_ newValue: Page?) {
+        if case .site(let site) = newValue {
+            selectedPlatform = site
+            if site == .yuketang { aiDiscussion = false }
+        }
+        if newValue == .report { reloadReport() }
+        if newValue == .schedule || newValue == .scheduleReport {
+            reloadScheduleReport()
+            if newValue == .scheduleReport { reloadUpcomingExams() }
+        }
+    }
+
+    func page(for automation: String) -> Page? {
+        switch automation {
+        case "mooc": return .site(.mooc)
+        case "yuketang": return .site(.yuketang)
+        case "schedule": return .schedule
+        case "courseImport": return .courseImport
+        default: return nil
+        }
+    }
+
+    func setAutomationEnabled(_ id: String, _ enabled: Bool) {
+        if enabled { enabledAutomations.insert(id) } else { enabledAutomations.remove(id) }
+        normalizeSelection()
+    }
+
+    func normalizeSelection() {
+        guard let current = selection else {
+            selection = .status
+            return
+        }
+        if case .site(let site) = current {
+            let id = site.rawValue
+            if !installedAutomations.contains(id) || !enabledAutomations.contains(id) {
+                selection = .automationCenter
+            }
+            return
+        }
+        if current == .schedule,
+           !installedAutomations.contains("schedule") || !enabledAutomations.contains("schedule") {
+            selection = .automationCenter
+            return
+        }
+        if current == .courseImport,
+           !installedAutomations.contains("courseImport") || !enabledAutomations.contains("courseImport") {
+            selection = .automationCenter
+            return
+        }
+        if case .externalAutomation(let name) = current,
+           !installedPackages.contains(where: { $0.id == name }) {
+            selection = .automationCenter
+            return
+        }
+        if current == .report,
+           !installedAutomations.contains("mooc") && !installedAutomations.contains("yuketang") {
+            selection = .automationCenter
+        }
+    }
+
+    var activeSite: Site? {
+        guard let selection else { return nil }
+        if case .site(let s) = selection { return s }
+        return nil
+    }
+
+    var connected: Bool { status?.connected == true }
+    var isRunning: Bool { discussionMode || ((status?.running == true) && !(status?.stale == true)) }
+    var isBusy: Bool { isRunning || scheduleRunning || courseImportRunning || discoveryRunning }
+    var isScheduleDelayPending: Bool { delayedScheduleWorkItem != nil }
+    var scheduleDelayText: String {
+        if scheduleDelayRemainingMinutes <= 0 { return String(localized: "即将开始运行") }
+        return String(format: String(localized: "还有 %lld 分钟开始运行"), scheduleDelayRemainingMinutes)
+    }
+    var discussionReportURL: URL { URL(fileURLWithPath: AppPaths.reportsDirectory + "/自动化指令-讨论报告.md") }
+    var discussionReportExists: Bool { FileManager.default.fileExists(atPath: discussionReportURL.path) }
+
+    /// 本次运行实际使用的聊天日程选项。运行中修改卡片不会改变这里，
+    /// 监视器因此不会把“未来要执行”的选项误当成“正在执行”的选项。
+    var scheduleActiveExtractChats: Bool { scheduleRunning ? scheduleRunExtractChats : scheduleExtractChats }
+    var scheduleActiveOrganizeRecords: Bool { scheduleRunning ? scheduleRunOrganizeRecords : scheduleOrganizeRecords }
+    var scheduleActiveUnattended: Bool { scheduleRunning ? scheduleRunUnattended : scheduleUnattended }
+    var scheduleActiveChatApps: [String] { scheduleRunning ? scheduleRunApps : selectedChatApps }
+
+    /// 本次课程录入实际使用的范围与内容。
+    var courseImportActiveScope: CourseImportScope {
+        courseImportRunning ? (courseImportRunScope ?? courseImportScope) : courseImportScope
+    }
+    var courseImportActiveScheduleEnabled: Bool {
+        courseImportRunning ? courseImportRunScheduleEnabled : courseImportScheduleEnabled
+    }
+    var courseImportActiveExamEnabled: Bool {
+        courseImportRunning ? courseImportRunExamEnabled : courseImportExamEnabled
+    }
+    var courseImportContentSummary: String {
+        let scope = courseImportActiveScope.title
+        switch (courseImportActiveScheduleEnabled, courseImportActiveExamEnabled) {
+        case (true, true): return String(format: String(localized: "%@课程 + 考试"), scope)
+        case (true, false): return String(format: String(localized: "%@课程"), scope)
+        case (false, true): return String(localized: "考试录入")
+        case (false, false): return String(localized: "未选择录入内容")
+        }
+    }
+    var courseImportFetchStageLabel: String {
+        switch (courseImportActiveScheduleEnabled, courseImportActiveExamEnabled) {
+        case (true, true): return String(localized: "获取课表与考试")
+        case (true, false): return String(localized: "查询课表")
+        case (false, true): return String(localized: "查询考试")
+        case (false, false): return String(localized: "获取课表与考试")
+        }
+    }
+
+    var schedulePhaseTitle: String {
+        switch schedulePhase {
+        case .waitingForIdle: return String(localized: "等待空闲")
+        case .extracting: return scheduleActiveUnattended
+            ? String(localized: "后台提取")
+            : String(localized: "提取聊天")
+        case .organizing: return String(localized: "整理日程")
+        case .idle: return String(localized: "空闲")
+        }
+    }
+
+    var scheduleLiveDetail: String? {
+        guard scheduleRunning, schedulePhase == .extracting else { return nil }
+        let appName: String
+        switch scheduleLiveApp {
+        case "wechat": appName = String(localized: "微信")
+        case "qq": appName = "QQ"
+        case "wecom": appName = String(localized: "企业微信")
+        default: appName = ""
+        }
+        if scheduleLiveState == "login" {
+            let wait = scheduleLiveRemaining > 0 ? String(format: String(localized: "，剩余 %lld 秒"), scheduleLiveRemaining) : ""
+            return appName.isEmpty ? String(format: String(localized: "等待扫码登录%@"), wait) : String(format: String(localized: "%@ · 等待扫码登录%@"), appName, wait)
+        }
+        if scheduleLiveState == "login-failed" {
+            return appName.isEmpty ? String(localized: "无法登录，已跳过") : String(format: String(localized: "%@ · 无法登录，已跳过"), appName)
+        }
+        if !scheduleLiveChat.isEmpty && !appName.isEmpty {
+            return String(format: String(localized: "%@ · %@"), appName, scheduleLiveChat)
+        }
+        if !appName.isEmpty {
+            return String(format: String(localized: "%@ · 准备读取"), appName)
+        }
+        return nil
+    }
+
+    var schedulePhaseDetail: String {
+        switch schedulePhase {
+        case .waitingForIdle: return String(localized: "等待电脑空闲")
+        case .extracting:
+            return scheduleLiveDetail ?? String(localized: "准备读取聊天")
+        case .organizing: return String(localized: "整理并写入日历")
+        case .idle: return String(localized: "空闲")
+        }
+    }
+
+    var pageTitle: String {
+        if let site = activeSite { return site.title }
+        if selection == .schedule { return String(localized: "聊天日程提取") }
+        if selection == .courseImport { return String(localized: "课程录入") }
+        if selection == .scheduleReport { return String(localized: "日程看板") }
+        if selection == .report { return String(localized: "课程讨论看板") }
+        if selection == .automationCenter { return String(localized: "自动化中心") }
+        if case .externalAutomation(let name)? = selection {
+            return installedPackages.first(where: { $0.id == name })?.name ?? name
+        }
+        return String(localized: "监视器")
+    }
+
+    func courses(for site: Site) -> [Course] {
+        let base = site == .mooc ? discoveredMoocCourses : discoveredYktCourses
+        return base + customCourses.filter { $0.site == site }
+    }
+
+    func course(for site: Site) -> Course? {
+        let all = courses(for: site)
+        if let url = selectedCourseURLs[site.rawValue],
+           let match = all.first(where: { $0.url == url }) {
+            return match
+        }
+        return all.first
+    }
+
+    /// 监视器里正在运行的那门课。运行中切换课程选择只影响下一次运行，
+    /// 卡片应继续显示本次实际执行的课程。
+    func activeCourseName(for site: Site) -> String {
+        if isRunning, status?.site == site.rawValue,
+           let running = runningCourseName, !running.isEmpty {
+            return running
+        }
+        return course(for: site)?.name ?? String(localized: "未选择课程")
+    }
+
+    func selectCourse(_ course: Course) {
+        selectedCourseURLs[course.site.rawValue] = course.url
+    }
+
+    var selectedChatApps: [String] {
+        let enabled = Set([
+            extractWechat ? "wechat" : "",
+            extractQQ ? "qq" : "",
+            extractWecom ? "wecom" : ""
+        ].filter { !$0.isEmpty })
+        let ordered = scheduleTaskOrder.filter { enabled.contains($0) }
+        let remaining = ["wechat", "qq", "wecom"].filter { enabled.contains($0) && !ordered.contains($0) }
+        return ordered + remaining
+    }
+
+    var scheduleProgressStages: [String] {
+        var stages: [String] = []
+        if scheduleActiveExtractChats {
+            for app in scheduleActiveChatApps {
+                stages.append(app == "wechat" ? String(localized: "微信") : app == "qq" ? "QQ" : String(localized: "企业微信"))
+            }
+        }
+        if scheduleActiveOrganizeRecords { stages.append(String(localized: "整理并写入日程")) }
+        return stages.isEmpty ? [String(localized: "聊天日程提取")] : stages
+    }
+
+    var scheduleStagedProgress: (value: Double, label: String)? {
+        guard scheduleRunning, schedulePhase != .waitingForIdle else { return nil }
+        let stages = scheduleProgressStages
+        guard !stages.isEmpty else { return nil }
+        let index = min(max(scheduleStageIndex, 0), stages.count - 1)
+        let elapsed = max(0, Date().timeIntervalSince(scheduleStageStartedAt ?? Date()))
+        let estimate: Double = stages[index] == String(localized: "整理并写入日程") ? 20 : 55
+        let fraction = 1 - exp(-elapsed / estimate)
+        let value = min(0.999, (Double(index) + fraction) / Double(stages.count))
+        return (value, String(format: "%lld/%lld", index + 1, stages.count))
+    }
+
+    var courseImportStagedProgress: (value: Double, label: String)? {
+        guard courseImportRunning else { return nil }
+        let calendarStage = courseImportPhase == "calendar"
+        let index = calendarStage ? 1 : 0
+        let elapsed = max(0, Date().timeIntervalSince(courseImportStageStartedAt ?? Date()))
+        let estimate: Double = calendarStage ? 5 : 7
+        let fraction = 1 - exp(-elapsed / estimate)
+        let value = min(0.999, (Double(index) + fraction) / 2.0)
+        return (value, String(format: String(localized: "%@ · %lld/2"), calendarStage ? String(localized: "分析并写入日历") : courseImportFetchStageLabel, index + 1))
+    }
+
+    var currentTopBarProgress: (value: Double, label: String)? {
+        if progressFinishing, let started = progressFinishStartedAt {
+            let t = min(1, max(0, Date().timeIntervalSince(started) / 0.9))
+            let value = progressFinishStartValue + (1 - progressFinishStartValue) * t
+            return (min(value, 0.999), String(localized: "完成"))
+        }
+        if courseImportRunning { return courseImportStagedProgress }
+        if scheduleRunning { return scheduleStagedProgress }
+        if discoveryRunning { return nil }
+        guard status?.running == true, status?.stale != true else { return nil }
+        return courseOverallProgress
+    }
+
+    private var courseOverallProgress: (value: Double, label: String)? {
+        guard let course = status?.detail?.course else { return nil }
+        let done = max(0, course.done ?? 0)
+        let total = max(0, course.total ?? 0)
+        let explicit = course.explicit == true
+        var percent = course.percent ?? (total > 0 ? Double(done) * 100 / Double(total) : 0)
+        if !explicit, total > 0 {
+            let partial = currentContentProgress ?? 0
+            percent = min(100, (Double(done) + partial) * 100 / Double(total))
+        }
+        percent = min(max(percent, 0), 100)
+        let number = percent.rounded() == percent ? String(Int(percent)) : String(format: "%.1f", percent)
+        let label = total > 0
+            ? String(format: String(localized: "课程总进度 %lld/%lld · %@%%"), done, total, number)
+            : String(format: String(localized: "课程总进度 %@%%"), number)
+        return (min(max(percent / 100, 0), 1), label)
+    }
+
+    private var currentContentProgress: Double? {
+        if let video = status?.detail?.video, let duration = video.duration, duration > 0 {
+            return min(max((video.time ?? 0) / duration, 0), 1)
+        }
+        if let doc = status?.detail?.doc, let parsed = parseDocumentProgress(doc) {
+            return parsed.0
+        }
+        return nil
+    }
+
+    private func parseDocumentProgress(_ doc: String) -> (Double, String)? {
+        let numbers = doc.split(whereSeparator: { !$0.isNumber }).compactMap { Int($0) }
+        guard numbers.count >= 2, numbers[1] > 0 else { return nil }
+        let current = max(0, min(numbers[0], numbers[1]))
+        return (Double(current) / Double(numbers[1]), String(format: String(localized: "文档 %lld / %lld"), current, numbers[1]))
+    }
+
+    func beginProgressFinish(_ completion: @escaping () -> Void) {
+        progressFinishStartValue = currentTopBarProgress?.value ?? 0
+        progressFinishStartedAt = Date()
+        progressFinishing = true
+        progressClock = Date()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.95) { [weak self] in
+            guard let self else { return }
+            self.progressFinishing = false
+            self.progressFinishStartedAt = nil
+            completion()
+        }
+    }
+
+    func taskOrder(for site: Site) -> [String] {
+        site == .mooc ? moocTaskOrder : yktTaskOrder
+    }
+
+    /// 把 `source` 从顺序里取下，插到 `target` 前面；`target == nil` 表示放到末尾。
+    /// 保持其余卡片的相对顺序，松手时由页面用 `withAnimation` 触发换位动画。
+    private func moving(_ order: [String], _ source: String, before target: String?) -> [String] {
+        guard let from = order.firstIndex(of: source) else { return order }
+        var result = order
+        let item = result.remove(at: from)
+        if let target, let to = result.firstIndex(of: target) {
+            result.insert(item, at: to)
+        } else {
+            result.append(item)
+        }
+        return result
+    }
+
+    func moveTask(_ source: String, before target: String?, for site: Site) {
+        let order = moving(taskOrder(for: site), source, before: target)
+        if site == .mooc { moocTaskOrder = order } else { yktTaskOrder = order }
+    }
+
+    func moveScheduleTask(_ source: String, before target: String?) {
+        scheduleTaskOrder = moving(scheduleTaskOrder, source, before: target)
+    }
+
+    var moocLocked: Bool { moocDiscover || aiDiscussion }
+    /// 「使用Safari浏览器」：自动检索期间锁住；AI 讨论时保留选择权。
+    var moocBrowserLocked: Bool { moocDiscover }
+    var yktLocked: Bool { yktDiscover }
+
+    func setMoocDiscover(_ enabled: Bool) {
+        guard enabled != moocDiscover else { return }
+        if enabled {
+            hiddenMoocVideo = moocVideo
+            hiddenMoocDoc = moocDoc
+            hiddenMoocUseSafari = moocUseSafari
+            moocVideo = false
+            moocDoc = false
+            moocUseSafari = false
+            aiDiscussion = false
+            moocDiscover = true
+            discoveryMessage = String(localized: "自动检索已开启，点击顶部运行键开始检索。")
+        } else {
+            moocDiscover = false
+            moocVideo = hiddenMoocVideo
+            moocDoc = hiddenMoocDoc
+            moocUseSafari = hiddenMoocUseSafari
+        }
+    }
+
+    func setYktDiscover(_ enabled: Bool) {
+        guard enabled != yktDiscover else { return }
+        if enabled {
+            hiddenYktVideo = yktVideo
+            hiddenYktUseSafari = yktUseSafari
+            yktVideo = false
+            yktUseSafari = false
+            yktDiscover = true
+            discoveryMessage = String(localized: "自动检索已开启，点击顶部运行键开始检索。")
+        } else {
+            yktDiscover = false
+            yktVideo = hiddenYktVideo
+            yktUseSafari = hiddenYktUseSafari
+        }
+    }
+
+    func setAIDiscussion(_ enabled: Bool, site: Site) {
+        guard site == .mooc else { return }
+        if enabled {
+            hiddenMoocVideo = moocVideo
+            hiddenMoocDoc = moocDoc
+            // 保留用户对「使用Safari浏览器」的选择：勾选走 Safari，
+            // 不勾选则用应用内浏览器跑讨论，完全不打开 Safari。
+            moocVideo = false
+            moocDoc = false
+            moocDiscover = false
+            aiDiscussion = true
+        } else {
+            aiDiscussion = false
+            moocVideo = hiddenMoocVideo
+            moocDoc = hiddenMoocDoc
+        }
+    }
+
+    func discoverCourses(for site: Site) {
+        discoveryRunner?.cancel()
+        discoveryMessage = site == .mooc ? String(localized: "正在检索慕课课程…") : String(localized: "正在检索长江雨课堂课程…")
+        let runner = CourseDiscovery(site: site) { [weak self] result in
+            guard let self else { return }
+            self.discoveryRunner = nil
+            self.discoveryRunning = false
+            switch result {
+            case .success(let courses):
+                var seen = Set<String>()
+                let unique = courses.filter { seen.insert($0.url).inserted }
+                guard !unique.isEmpty else {
+                    self.discoveryMessage = String(localized: "没有检索到课程，请确认课程列表可以正常打开。")
+                    self.logEvent(self.discoveryMessage)
+                    self.finishDiscoveryNotification(title: String(localized: "课程检索未完成"),
+                                                     site: site,
+                                                     body: self.discoveryMessage)
+                    return
+                }
+                if site == .mooc {
+                    self.discoveredMoocCourses = unique
+                    if let data = try? JSONEncoder().encode(unique) {
+                        self.defaults.set(data, forKey: "native_moocDiscovered")
+                    }
+                    self.discoveryMessage = String(format: String(localized: "已更新 %lld 门慕课。"), unique.count)
+                } else {
+                    self.discoveredYktCourses = unique
+                    if let data = try? JSONEncoder().encode(unique) {
+                        self.defaults.set(data, forKey: "native_yktDiscovered")
+                    }
+                    self.discoveryMessage = String(format: String(localized: "已更新 %lld 门长江雨课堂课程。"), unique.count)
+                }
+                self.logEvent(self.discoveryMessage)
+                let all = self.courses(for: site)
+                if !all.contains(where: { $0.url == self.selectedCourseURLs[site.rawValue] }), let first = all.first {
+                    self.selectedCourseURLs[site.rawValue] = first.url
+                }
+                self.finishDiscoveryNotification(
+                    title: String(localized: "课程检索完成"),
+                    site: site,
+                    body: String(format: String(localized: "已更新 %lld 门课程。"), unique.count))
+            case .failure(let error):
+                if case CourseDiscoveryError.loginRequired = error {
+                    self.discoveryMessage = String(localized: "登录已过期，请在登录窗口完成后重新检索。")
+                    self.logEvent(String(format: String(localized: "检索%@课程失败：%@"), site.title, error.localizedDescription))
+                    self.finishDiscoveryNotification(title: String(localized: "课程检索需要登录"),
+                                                     site: site,
+                                                     body: self.discoveryMessage)
+                    self.openLoginWindow(for: site)
+                } else if case CourseDiscoveryError.cancelled = error {
+                    // cancelDiscovery 已经写好了“已停止”，这里不覆盖。
+                } else {
+                    self.discoveryMessage = String(format: String(localized: "检索失败：%@"), error.localizedDescription)
+                    self.logEvent(self.discoveryMessage)
+                    self.finishDiscoveryNotification(title: String(localized: "课程检索失败"),
+                                                     site: site,
+                                                     body: self.discoveryMessage)
+                }
+            }
+        }
+        discoveryRunner = runner
+        runner.start()
+    }
+
+    /// 设置页不再保存账号密码，只能通过登录窗口登录。
+    func openLoginWindow(for site: Site) {
+        EmbeddedLoginWindow.present(site: site)
+    }
+
+    func speed(for site: Site) -> Double { site == .mooc ? moocSpeed : yktSpeed }
+
+    func addCustomCourse(name: String, url: String) {
+        let site = activeSite ?? selectedPlatform
+        guard let parsed = URL(string: url), parsed.scheme == "http" || parsed.scheme == "https" else {
+            alertMessage = String(localized: "课程 URL 需要以 http:// 或 https:// 开头。")
+            return
+        }
+        let clean = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        let title = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if courses(for: site).contains(where: { $0.url == clean }) {
+            if let old = courses(for: site).first(where: { $0.url == clean }) { selectCourse(old) }
+            return
+        }
+        let course = Course(site: site, name: title.isEmpty ? String(localized: "自定义课程") : title, url: clean, isCustom: true)
+        customCourses.append(course)
+        selectCourse(course)
+    }
+
+    func matchesSearch(_ title: String, _ subtitle: String = "") -> Bool {
+        let q = searchText.trimmingCharacters(in: .whitespaces)
+        if q.isEmpty { return true }
+        return (title + " " + subtitle).localizedCaseInsensitiveContains(q)
+    }
+
+    func startDiscovery(for site: Site) {
+        guard !isBusy else { alertMessage = String(localized: "已有自动化正在运行，请先停止。"); return }
+        guard (site == .mooc ? moocDiscover : yktDiscover) else { return }
+        discoverySite = site
+        discoveryRunning = true
+        discoveryMessage = String(localized: "正在检索课程…")
+        logEvent(String(format: String(localized: "开始检索%@课程"), site.title))
+        AutomationNotifier.shared.begin(
+            name: String(localized: "自动检索课程"),
+            body: String(format: String(localized: "正在检索%@课程列表，请稍候。"), site.title))
+        discoverCourses(for: site)
+    }
+
+    func cancelDiscovery() {
+        discoveryRunner?.cancel()
+        discoveryRunner = nil
+        discoveryRunning = false
+        discoveryMessage = String(localized: "已停止。")
+        AutomationNotifier.shared.end()
+    }
+
+    /// 检索结束的“报告”通知：先收掉运行中的通知，再发一条完成/失败摘要。
+    private func finishDiscoveryNotification(title: String, site: Site, body: String) {
+        AutomationNotifier.shared.end()
+        AutomationNotifier.shared.showNotice(title: title, body: site.title + " · " + body)
+    }
+
+    func startDirect(site: Site, course: Course, video: Bool, doc: Bool, speed: Double) {
+        guard let originalURL = URL(string: course.url) else {
+            alertMessage = String(localized: "课程链接无效。")
+            return
+        }
+        let url = originalURL
+        directMode = true
+        lastIncompleteKey = ""
+        lastLoginKey = ""
+        runningCourseName = course.name
+        updateStatus(EngineStatus(connected: true, running: true, paused: false, site: site.rawValue,
+                                  video: video, doc: doc, speed: speed, state: "waiting-login",
+                                  updated: Date().timeIntervalSince1970,
+                                  detail: EngineDetail(title: String(localized: "等待登录"), video: nil, doc: nil, completion: nil, course: nil), stale: false))
+        AutomationNotifier.shared.begin(name: String(format: String(localized: "%@ 自动化"), site.title), body: String(format: String(localized: "内置 WebKit 正在运行%@自动化。"), site.title))
+        let runner = DirectWebRunner(site: site, courseURL: url, video: video, doc: doc, speed: speed,
+                                     onStatus: { [weak self] snap in
+            guard let self else { return }
+            self.updateStatus(EngineStatus(connected: true, running: true, paused: self.status?.paused ?? false,
+                                           site: site.rawValue, video: video, doc: doc, speed: speed,
+                                           state: snap.state,
+                                           updated: Date().timeIntervalSince1970,
+                                           detail: EngineDetail(title: snap.title, video: snap.video, doc: snap.doc, completion: nil, course: snap.course),
+                                           stale: false))
+        }, onFinish: { [weak self] message in
+            guard let self else { return }
+            self.directMode = false
+            self.directRunner = nil
+            self.runningCourseName = nil
+            self.updateStatus(EngineStatus(connected: true, running: false, paused: false, site: site.rawValue,
+                                           video: false, doc: false, speed: speed, state: "stopped",
+                                           updated: Date().timeIntervalSince1970, detail: nil, stale: false))
+            self.logEvent(message)
+            AutomationNotifier.shared.end()
+            self.refreshStatus()
+        })
+        directRunner = runner
+        runner.start()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in self?.refreshStatus() }
+    }
+
+    func start(site explicitSite: Site? = nil) {
+        if selection == .schedule {
+            startScheduleExtraction(skipIdle: true)
+            return
+        }
+        if selection == .courseImport {
+            startCourseImport()
+            return
+        }
+        guard !scheduleRunning else {
+            alertMessage = String(localized: "日程提取正在运行，请等待完成。")
+            return
+        }
+        guard !isRunning else {
+            alertMessage = String(localized: "已有任务正在运行，请先停止或等待完成。")
+            return
+        }
+        let site = explicitSite ?? activeSite ?? selectedPlatform
+        lastIncompleteKey = ""
+        lastLoginKey = ""
+        if (site == .mooc && moocDiscover) || (site == .yuketang && yktDiscover) {
+            startDiscovery(for: site)
+            return
+        }
+        if aiDiscussion {
+            if site != .mooc {
+                alertMessage = String(localized: "AI 讨论目前只支持中国大学MOOC。")
+                return
+            }
+            startDiscussion()
+            return
+        }
+        guard let course = course(for: site) else {
+            alertMessage = String(localized: "请先选择课程。")
+            return
+        }
+        let video = site == .mooc ? moocVideo : yktVideo
+        let doc = site == .mooc ? moocDoc : false
+        if site == .mooc && !video && !doc {
+            alertMessage = String(localized: "至少选择一个自动任务：视频或文档。")
+            return
+        }
+        if site == .yuketang && !video {
+            alertMessage = String(localized: "长江雨课堂请先打开“自动播放视频”。")
+            return
+        }
+        let effectiveSpeed = site == .yuketang
+            ? ([1.0, 1.25, 1.5, 2.0].contains(speed(for: site)) ? speed(for: site) : 1)
+            : speed(for: site)
+        if !(site == .mooc ? moocUseSafari : yktUseSafari) {
+            startDirect(site: site, course: course, video: video, doc: doc, speed: effectiveSpeed)
+            return
+        }
+        var items = [
+            URLQueryItem(name: "site", value: site.rawValue),
+            URLQueryItem(name: "video", value: video ? "1" : "0"),
+            URLQueryItem(name: "doc", value: doc ? "1" : "0"),
+            URLQueryItem(name: "speed", value: String(effectiveSpeed)),
+            URLQueryItem(name: "course", value: course.url),
+            URLQueryItem(name: "safari", value: (site == .mooc ? moocUseSafari : yktUseSafari) ? "1" : "0")
+        ]
+        items.append(URLQueryItem(name: "_", value: String(Int(Date().timeIntervalSince1970 * 1000))))
+        captureCourseWindowState()
+        runningCourseName = course.name
+        AutomationNotifier.shared.begin(name: String(format: String(localized: "%@ 自动化"), site.title), body: String(format: String(localized: "正在执行%@自动化并自动操作电脑。"), site.title))
+        send("start", items: items)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) { [weak self] in self?.refreshStatus() }
+    }
+
+    func togglePause() {
+        if directMode {
+            directRunner?.togglePause()
+            if var s = status { s.paused.toggle(); status = s }
+            return
+        }
+        send("pause", items: [URLQueryItem(name: "_", value: String(Int(Date().timeIntervalSince1970 * 1000)))])
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in self?.refreshStatus() }
+    }
+
+    func stop() {
+        if discussionMode {
+            discussionRunner?.stop()
+            discussionRunner = nil
+            discussionMode = false
+            runningCourseName = nil
+            status = EngineStatus(connected: true, running: false, paused: false, state: "stopped",
+                                  updated: Date().timeIntervalSince1970, stale: false)
+            AutomationNotifier.shared.end()
+            return
+        }
+        if directMode {
+            directRunner?.stop()
+            directRunner = nil
+            directMode = false
+            runningCourseName = nil
+            status = EngineStatus(connected: true, running: false, paused: false, state: "stopped", updated: Date().timeIntervalSince1970, stale: false)
+            AutomationNotifier.shared.end()
+            return
+        }
+        runningCourseName = nil
+        AutomationNotifier.shared.end()
+        CacheCleaner.cleanupAfterAutomation()
+        send("stop", items: [URLQueryItem(name: "_", value: String(Int(Date().timeIntervalSince1970 * 1000)))])
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { [weak self] in self?.refreshStatus() }
+    }
+
+    private func send(_ action: String, items: [URLQueryItem]) {
+        var comps = URLComponents()
+        comps.scheme = "http"
+        comps.host = "127.0.0.1"
+        comps.port = 48765
+        comps.path = "/" + action
+        comps.queryItems = items
+        guard let url = comps.url else { return }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 3
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        URLSession.shared.dataTask(with: request).resume()
+    }
+
+    private func windowStateScript() -> URL? {
+        PythonRuntime.script("window_state.py", in: "Shared")
+    }
+
+    private func captureCourseWindowState() {
+        guard let script = windowStateScript() else { return }
+        let path = NSTemporaryDirectory() + "al_course_window_state.json"
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: PythonRuntime.executable)
+        p.arguments = [script.path, "save", path]
+        do {
+            try p.run(); p.waitUntilExit()
+            if p.terminationStatus == 0 { courseWindowStatePath = path }
+        } catch {}
+    }
+
+    private func restoreCourseWindowState() {
+        guard let path = courseWindowStatePath, let script = windowStateScript() else { return }
+        courseWindowStatePath = nil
+        DispatchQueue.global(qos: .utility).async {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: PythonRuntime.executable)
+            p.arguments = [script.path, "restore", path]
+            try? p.run(); p.waitUntilExit()
+            try? FileManager.default.removeItem(atPath: path)
+        }
+    }
+
+    func refreshStatus() {
+        if directMode { return }
+        defer {
+            if isRunning { engineWasRunning = true }
+            else if engineWasRunning {
+                engineWasRunning = false
+                if !scheduleRunning {
+                    AutomationNotifier.shared.end()
+                    CacheCleaner.cleanupAfterAutomation()
+                    restoreCourseWindowState()
+                }
+            }
+        }
+        guard !isFetching else { return }
+        isFetching = true
+        var request = URLRequest(url: URL(string: "http://127.0.0.1:48765/status?_=\(Int(Date().timeIntervalSince1970 * 1000))")!)
+        request.timeoutInterval = 2.5
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        statusTask?.cancel()
+        statusTask = URLSession.shared.dataTask(with: request) { [weak self] data, response, error in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.isFetching = false
+                guard error == nil, let data,
+                      let text = String(data: data, encoding: .utf8) else {
+                    let offline = EngineStatus(connected: false, running: false, state: "engine-down")
+                    self.updateStatus(offline)
+                    return
+                }
+                var fields: [String: String] = [:]
+                text.split(whereSeparator: { $0 == "\n" || $0 == "\r" }).forEach { line in
+                    let s = String(line)
+                    if let i = s.firstIndex(of: "=") {
+                        fields[String(s[..<i])] = String(s[s.index(after: i)...])
+                    }
+                }
+                let updated = Double(fields["updated"] ?? "0") ?? 0
+                let running = fields["running"] == "1"
+                let paused = fields["paused"] == "1" || fields["paused"] == "true"
+                let speed = Double(fields["speed"] ?? "1.5") ?? 1.5
+                var detail: EngineDetail?
+                if let raw = fields["detail"], let d = raw.data(using: .utf8) {
+                    detail = try? JSONDecoder().decode(EngineDetail.self, from: d)
+                }
+                let stale = running && updated > 0 && Date().timeIntervalSince1970 - updated > 9
+                let newStatus = EngineStatus(
+                    connected: true,
+                    running: running,
+                    paused: paused,
+                    site: fields["site"] ?? "",
+                    video: fields["video"] == "1" || fields["video"] == "true",
+                    doc: fields["doc"] == "1" || fields["doc"] == "true",
+                    speed: speed,
+                    state: fields["state"] ?? "",
+                    updated: updated,
+                    detail: detail,
+                    stale: stale
+                )
+                self.updateStatus(newStatus)
+            }
+        }
+        statusTask?.resume()
+    }
+
+    func logEvent(_ text: String) {
+        if events.first?.text == text { return }
+        events.insert(StatusEvent(date: Date(), text: text), at: 0)
+        if events.count > 12 { events.removeLast(events.count - 12) }
+    }
+
+    private func updateStatus(_ newStatus: EngineStatus) {
+        // 空闲时状态文件不变，避免每 1.5 秒触发一次全窗口重绘。
+        if status != newStatus { status = newStatus }
+        notifyLoginRequiredIfNeeded(newStatus)
+        if newStatus.state != "login-required" {
+            AutomationNotifier.shared.dismissLogin()
+            lastLoginKey = ""
+        }
+        notifyIncompleteIfNeeded(newStatus)
+        let title = newStatus.detail?.title ?? ""
+        let key = "\(newStatus.connected)|\(newStatus.running)|\(newStatus.site)|\(newStatus.state)|\(title)"
+        guard key != lastStatusKey else { return }
+        lastStatusKey = key
+        let text: String
+        if !newStatus.connected {
+            text = String(localized: "后台引擎未连接")
+        } else if !newStatus.running {
+            text = String(localized: "当前没有运行中的任务")
+        } else {
+            let platform = newStatus.site == "yuketang" ? String(localized: "长江雨课堂") : String(localized: "中国大学MOOC")
+            let label = statusLabel(newStatus.state)
+            text = title.isEmpty ? String(format: String(localized: "%@ · %@"), platform, label) : String(format: String(localized: "%@ · %@ · %@"), platform, label, title)
+        }
+        logEvent(text)
+    }
+
+    private func notifyLoginRequiredIfNeeded(_ status: EngineStatus) {
+        guard status.running, status.state == "login-required" else { return }
+        let site = status.site == "yuketang" ? Site.yuketang : (status.site == "mooc" ? Site.mooc : (activeSite ?? selectedPlatform))
+        let key = site.rawValue + "|" + (runningCourseName ?? status.detail?.title ?? "")
+        guard key != lastLoginKey else { return }
+        lastLoginKey = key
+        AutomationNotifier.shared.showLoginRequired(site: site.title,
+                                                     title: runningCourseName ?? status.detail?.title ?? "",
+                                                     allowLoginWindow: directMode)
+    }
+
+    func loginCompleted() {
+        AutomationNotifier.shared.dismissLogin()
+        lastLoginKey = ""
+        if directMode {
+            directRunner?.loginCompleted()
+        } else {
+            send("login-done", items: [URLQueryItem(name: "_", value: String(Int(Date().timeIntervalSince1970 * 1000)))])
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in self?.refreshStatus() }
+        }
+    }
+
+    func openLoginWindowForCurrent() {
+        let site: Site = status?.site == "yuketang" ? .yuketang : (status?.site == "mooc" ? .mooc : (activeSite ?? selectedPlatform))
+        EmbeddedLoginWindow.present(site: site)
+    }
+
+    private func notifyIncompleteIfNeeded(_ status: EngineStatus) {
+        guard status.running,
+              ["completion-missing", "video-not-complete"].contains(status.state) else { return }
+        let site = status.site == "yuketang" ? Site.yuketang : (status.site == "mooc" ? Site.mooc : nil)
+        guard let site else { return }
+        let title = runningCourseName ?? status.detail?.title ?? ""
+        let key = "\(site.rawValue)|\(title)|\(status.state)"
+        guard key != lastIncompleteKey else { return }
+        lastIncompleteKey = key
+        AutomationNotifier.shared.showCompletionMissing(site: site.title, title: title)
+    }
+
+    private func clearOldChatLogs() {
+        let fm = FileManager.default
+        let root = URL(fileURLWithPath: AppPaths.dataDirectory + "/chatlogs", isDirectory: true)
+        guard let items = try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]) else { return }
+        for item in items {
+            guard (try? item.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else { continue }
+            try? fm.removeItem(at: item)
+        }
+    }
+
+    private func chatLogsDirectory(for source: String?) -> URL? {
+        let root = URL(fileURLWithPath: AppPaths.dataDirectory + "/chatlogs")
+        let dirs = (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: [.contentModificationDateKey, .isDirectoryKey], options: [.skipsHiddenFiles])) ?? []
+        let sorted = dirs.filter {
+            guard (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else { return false }
+            return $0.lastPathComponent.range(of: #"^\d{4}-\d{2}-\d{2}_"#, options: .regularExpression) != nil
+        }.sorted {
+            let a = (try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            let b = (try? $1.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            return a > b
+        }
+        if let source, !source.isEmpty {
+            if let match = sorted.first(where: { FileManager.default.fileExists(atPath: $0.appendingPathComponent(source).path) }) {
+                return match
+            }
+        }
+        return sorted.first
+    }
+
+    func cancelAILookup() {
+        aiLookupProcess?.terminate()
+        aiLookupProcess = nil
+        aiLookupItemID = nil
+        aiLookupMessage = String(localized: "已停止 AI 再审核。")
+        aiLookupNotice = aiLookupMessage
+        // 进度文案本身会跟着语言变，前缀也要用当前语言的同一句去比。
+        let recheckPrefix = String(localized: "AI 正在重新核对时间、地点与详细要求…")
+        for (id, message) in examAILookupMessages where message.hasPrefix(recheckPrefix) {
+            examAILookupMessages[id] = String(localized: "已停止 AI 再审核。")
+        }
+        AutomationNotifier.shared.endAILookup()
+    }
+
+    func startAILookup(_ item: ScheduleEntry) {
+        guard aiLookupItemID == nil else { return }
+        guard !scheduleRunning else {
+            aiLookupMessage = String(localized: "聊天日程提取正在运行，请稍后再试。")
+            aiLookupNotice = aiLookupMessage
+            return
+        }
+        let fm = FileManager.default
+        guard let script = PythonRuntime.script("schedule_ai_lookup.py", in: "Schedule") else {
+            aiLookupMessage = String(localized: "找不到 AI 查找脚本。")
+            aiLookupNotice = aiLookupMessage
+            return
+        }
+        // 聊天记录可能在下次提取时被清理；只要条目里还留着原文片段，
+        // 就仍然可以从原文重新核对，不要让“再审核”直接失效。
+        let logs = chatLogsDirectory(for: item.source)
+        let hasEvidence = !(item.evidence ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if logs == nil && !hasEvidence {
+            aiLookupMessage = String(localized: "原始聊天记录已清理，这条也没有留存原文；请先重新提取聊天记录。")
+            aiLookupNotice = aiLookupMessage
+            return
+        }
+        let summaryPath = NSTemporaryDirectory() + "al_ai_lookup_summary.json"
+        try? fm.removeItem(atPath: summaryPath)
+        aiLookupItemID = item.id
+        aiLookupNotice = ""
+        aiLookupMessage = String(localized: "AI 正在重新核对时间、地点与详细要求…")
+        logEvent(String(format: String(localized: "AI 再审核日程开始：%@"), item.title))
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: PythonRuntime.executable)
+        p.arguments = [script.path, "--logs", logs?.path ?? "", "--report", scheduleReportURL.path,
+                       "--summary", summaryPath, "--only-title", item.title,
+                       "--only-source", item.source ?? "", "--recheck"]
+        aiLookupProcess = p
+        AutomationNotifier.shared.showAILookupRunning(title: item.title)
+        let pipe = Pipe(); p.standardOutput = pipe; p.standardError = pipe
+        DispatchQueue.global(qos: .userInitiated).async {
+            do {
+                try p.run(); p.waitUntilExit()
+                let out = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+                DispatchQueue.main.async {
+                    self.aiLookupItemID = nil
+                    self.aiLookupProcess = nil
+                    AutomationNotifier.shared.endAILookup()
+                    self.reloadScheduleReport()
+                    let updated = (self.scheduleReport?.pending.first {
+                        $0.title == item.title && ($0.source ?? "") == (item.source ?? "")
+                    }) ?? (self.scheduleReport?.skipped.first {
+                        $0.title == item.title && ($0.source ?? "") == (item.source ?? "")
+                    })
+                    if let updated, updated.suggestedLocation != item.suggestedLocation {
+                        // The row's id may have changed when the review fixed
+                        // the time, so write the fresh place under the new id.
+                        self.scheduleDraftLocations[updated.id] = updated.suggestedLocation
+                    }
+                    let hasRequirements = !(updated?.requirements ?? "")
+                        .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    let hasExtras = hasRequirements || updated?.suggestedLocation != item.suggestedLocation
+                    if let direction = updated?.ai_direction, !direction.isEmpty {
+                        self.aiLookupMessage = hasExtras
+                            ? String(format: String(localized: "AI 已更新地点/详细要求，但仍未找到具体时间：%@"), direction)
+                            : String(format: String(localized: "AI 未找到具体时间：%@"), direction)
+                        AutomationNotifier.shared.showScheduleAIDirection(title: item.title, direction: direction)
+                    } else if p.terminationStatus == 0 {
+                        self.aiLookupMessage = String(localized: "AI 已重新审核时间、地点与详细要求，请确认。")
+                    } else {
+                        self.aiLookupMessage = String(format: String(localized: "AI 再审核失败：%@"), String(out.suffix(180)))
+                        self.aiLookupNotice = self.aiLookupMessage
+                    }
+                    self.logEvent(self.aiLookupMessage)
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    self.aiLookupItemID = nil
+                    self.aiLookupProcess = nil
+                    AutomationNotifier.shared.endAILookup()
+                    self.aiLookupMessage = String(format: String(localized: "AI 再审核失败：%@"), error.localizedDescription)
+                    self.aiLookupNotice = self.aiLookupMessage
+                }
+            }
+        }
+    }
+
+    private func examLookupKey(_ exam: UpcomingExam) -> String { "exam:\(exam.id)" }
+
+    /// Exam cards come from the calendar, not schedule_report.json.  The same
+    /// schedule_ai_lookup.py review is run on a single item JSON, then the
+    /// reviewed time/place/requirements are written back to the calendar event.
+    func startExamAILookup(_ exam: UpcomingExam) {
+        guard aiLookupItemID == nil else { return }
+        guard !scheduleRunning else {
+            aiLookupMessage = String(localized: "聊天日程提取正在运行，请稍后再试。")
+            return
+        }
+        guard let script = PythonRuntime.script("schedule_ai_lookup.py", in: "Schedule") else {
+            examAILookupMessages[exam.id] = String(localized: "找不到 AI 查找脚本。")
+            return
+        }
+        let logs = chatLogsDirectory(for: nil)
+        guard let startDate = exam.startDate, let endDate = exam.endDate, !exam.uid.isEmpty else {
+            examAILookupMessages[exam.id] = String(localized: "重要事项缺少时间或日历标识，无法再审核。")
+            return
+        }
+
+        let fm = FileManager.default
+        let itemPath = NSTemporaryDirectory() + "al_exam_lookup_item.json"
+        let resultPath = NSTemporaryDirectory() + "al_exam_lookup_result.json"
+        let summaryPath = NSTemporaryDirectory() + "al_exam_lookup_summary.json"
+        try? fm.removeItem(atPath: resultPath)
+        try? fm.removeItem(atPath: summaryPath)
+
+        let row = reportEntry(for: exam)
+        var item: [String: Any] = [
+            "title": exam.title,
+            "calendar": exam.calendar,
+            "start": exam.start,
+            "end": exam.end,
+            "location": exam.location,
+            "uid": exam.uid,
+            "source": row?.source ?? "",
+            "reason": row?.reason ?? "",
+            "evidence": row?.evidence ?? "",
+            "notes": exam.notes,
+            "requirements": exam.requirements.joined(separator: "\n")
+        ]
+        if exam.location.isEmpty, let known = row?.location ?? nil, !known.isEmpty {
+            item["location"] = known
+        }
+        guard let itemData = try? JSONSerialization.data(withJSONObject: item) else {
+            examAILookupMessages[exam.id] = String(localized: "无法构造重要事项再审核请求。")
+            return
+        }
+        try? itemData.write(to: URL(fileURLWithPath: itemPath))
+
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: PythonRuntime.executable)
+        p.arguments = [script.path, "--logs", logs?.path ?? "", "--report", scheduleReportURL.path,
+                       "--summary", summaryPath, "--item-json", itemPath,
+                       "--result-json", resultPath, "--recheck"]
+        aiLookupProcess = p
+        aiLookupItemID = examLookupKey(exam)
+        aiLookupNotice = ""
+        let progress = String(localized: "AI 正在重新核对时间、地点与详细要求…")
+        aiLookupMessage = progress
+        examAILookupMessages[exam.id] = progress
+        logEvent(String(format: String(localized: "AI 再审核重要事项开始：%@"), exam.title))
+        AutomationNotifier.shared.showAILookupRunning(title: exam.title)
+
+        let pipe = Pipe()
+        p.standardOutput = pipe
+        p.standardError = pipe
+        DispatchQueue.global(qos: .userInitiated).async {
+            do {
+                try p.run()
+                p.waitUntilExit()
+                let out = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+                DispatchQueue.main.async {
+                    self.aiLookupItemID = nil
+                    self.aiLookupProcess = nil
+                    AutomationNotifier.shared.endAILookup()
+                    guard p.terminationStatus == 0,
+                          let data = try? Data(contentsOf: URL(fileURLWithPath: resultPath)),
+                          let updated = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+                        let message = String(format: String(localized: "再审核失败：%@"), String(out.suffix(180)))
+                        self.examAILookupMessages[exam.id] = message
+                        self.aiLookupMessage = message
+                        self.aiLookupNotice = message
+                        self.logEvent(message)
+                        return
+                    }
+                    self.applyExamLookupResult(updated, exam: exam,
+                                               startDate: startDate, endDate: endDate)
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    self.aiLookupItemID = nil
+                    self.aiLookupProcess = nil
+                    AutomationNotifier.shared.endAILookup()
+                    let message = String(format: String(localized: "再审核失败：%@"), error.localizedDescription)
+                    self.examAILookupMessages[exam.id] = message
+                    self.aiLookupMessage = message
+                    self.logEvent(message)
+                }
+            }
+        }
+    }
+
+    private func applyExamLookupResult(_ updated: [String: Any],
+                                       exam: UpcomingExam,
+                                       startDate: Date,
+                                       endDate: Date) {
+        let rawLocation = (updated["location"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let location = rawLocation.isEmpty ? exam.location : rawLocation
+
+        var requirements = exam.requirements
+        let rawRequirements = (updated["requirements"] as? String ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if !rawRequirements.isEmpty {
+            requirements = rawRequirements
+                .components(separatedBy: .newlines)
+                .map { line -> String in
+                    var text = line.trimmingCharacters(in: .whitespaces)
+                    while text.hasPrefix("•") || text.hasPrefix("-") {
+                        text = String(text.dropFirst()).trimmingCharacters(in: .whitespaces)
+                    }
+                    return text
+                }
+                .filter { !$0.isEmpty }
+        }
+        let direction = (updated["ai_direction"] as? String ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+
+        var newStart = startDate
+        var newEnd = endDate
+        var timeChanged = false
+        let startText = (updated["start"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let endText = (updated["end"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if updated["ai_resolved"] as? Bool == true,
+           !startText.isEmpty, !endText.isEmpty,
+           let parsedStart = HumanDate.parse(startText),
+           let parsedEnd = HumanDate.parse(endText),
+           parsedEnd > parsedStart {
+            newStart = parsedStart
+            newEnd = parsedEnd
+            timeChanged = parsedStart != startDate || parsedEnd != endDate
+        }
+
+        let locationChanged = location != exam.location
+        let requirementsChanged = requirements != exam.requirements
+        guard timeChanged || locationChanged || requirementsChanged else {
+            let message = direction.isEmpty
+                ? String(localized: "AI 没有找到新的时间、地点或详细要求。")
+                : String(format: String(localized: "AI 未找到具体时间：%@"), direction)
+            examAILookupMessages[exam.id] = message
+            aiLookupMessage = message
+            logEvent(message)
+            return
+        }
+
+        let notes = ScheduleNotes.merged(existing: exam.notes,
+                                         location: location,
+                                         requirements: requirements,
+                                         start: timeChanged ? newStart : nil,
+                                         end: timeChanged ? newEnd : nil)
+        CalendarService.shared.updateEvent(uid: exam.uid,
+                                           title: exam.title,
+                                           start: newStart,
+                                           end: newEnd,
+                                           location: location,
+                                           notes: notes,
+                                           allDay: timeChanged ? false : nil) { ok, error in
+            if ok {
+                let iso = DateFormatter()
+                iso.locale = Locale(identifier: "en_US_POSIX")
+                iso.dateFormat = "yyyy-MM-dd'T'HH:mm:ss"
+                self.patchReportForExam(exam,
+                                        location: location,
+                                        requirements: requirements,
+                                        start: timeChanged ? iso.string(from: newStart) : nil,
+                                        end: timeChanged ? iso.string(from: newEnd) : nil)
+                self.reloadUpcomingExams()
+                self.reloadScheduleReport()
+                var parts: [String] = []
+                if timeChanged { parts.append(String(localized: "时间")) }
+                if locationChanged { parts.append(String(localized: "地点")) }
+                if requirementsChanged { parts.append(String(localized: "详细要求")) }
+                let changedText = parts.isEmpty ? String(localized: "信息") : parts.joined(separator: String(localized: "、"))
+                var message = direction.isEmpty
+                    ? String(format: String(localized: "AI 已更新%@%@。"), exam.kind.title, changedText)
+                    : String(format: String(localized: "AI 已更新%@%@，但仍未找到具体时间：%@"), exam.kind.title, changedText, direction)
+                if location.isEmpty {
+                    message += String(localized: "未找到地点。")
+                }
+                self.examAILookupMessages[exam.id] = message
+                self.aiLookupMessage = message
+                self.logEvent(message)
+                AutomationNotifier.shared.showNotice(title: String(localized: "重要事项再审核"), body: message)
+            } else {
+                let message = String(format: String(localized: "更新日历失败：%@"), error ?? String(localized: "未知错误"))
+                self.examAILookupMessages[exam.id] = message
+                self.aiLookupMessage = message
+                self.logEvent(message)
+                AutomationNotifier.shared.showNotice(title: String(localized: "重要事项再审核"), body: message)
+            }
+        }
+    }
+
+    private func reportEntry(for exam: UpcomingExam) -> ScheduleEntry? {
+        guard let report = scheduleReport else { return nil }
+        let all = report.created + report.updated
+            + (report.today ?? []) + (report.tomorrow ?? []) + (report.day_after ?? [])
+            + report.pending + report.skipped
+        let day = String(exam.start.prefix(10))
+        return all.first {
+            $0.title == exam.title && String(($0.start ?? "").prefix(10)) == day
+        } ?? all.first { $0.title == exam.title }
+    }
+
+    private func patchReportForExam(_ exam: UpcomingExam,
+                                    location: String,
+                                    requirements: [String],
+                                    start: String?,
+                                    end: String?) {
+        guard let data = try? Data(contentsOf: scheduleReportURL),
+              var root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            return
+        }
+        let lists = ["created", "updated", "pending", "skipped", "today", "tomorrow", "day_after"]
+        var found = false
+        for key in lists {
+            guard var rows = root[key] as? [[String: Any]] else { continue }
+            for index in rows.indices {
+                guard let title = rows[index]["title"] as? String, title == exam.title else { continue }
+                let rowStart = rows[index]["start"] as? String ?? ""
+                if !rowStart.isEmpty, !exam.start.isEmpty,
+                   String(rowStart.prefix(10)) != String(exam.start.prefix(10)) {
+                    continue
+                }
+                rows[index]["location"] = location
+                if !requirements.isEmpty {
+                    rows[index]["requirements"] = requirements.joined(separator: "\n")
+                }
+                if let start { rows[index]["start"] = start }
+                if let end { rows[index]["end"] = end }
+                found = true
+            }
+            root[key] = rows
+        }
+        if !found, let start, let end {
+            var rows = root["created"] as? [[String: Any]] ?? []
+            var row: [String: Any] = [
+                "title": exam.title,
+                "calendar": exam.calendar,
+                "start": start,
+                "end": end,
+                "location": location,
+                "alarm_note": "AI 再审核"
+            ]
+            if !requirements.isEmpty {
+                row["requirements"] = requirements.joined(separator: "\n")
+            }
+            rows.append(row)
+            root["created"] = rows
+        }
+        if let out = try? JSONSerialization.data(withJSONObject: root,
+                                                 options: [.prettyPrinted, .sortedKeys]) {
+            try? out.write(to: scheduleReportURL, options: .atomic)
+        }
+    }
+
+    func retryIncompleteAutomation() {
+        let site: Site = status?.site == "yuketang" ? .yuketang : (status?.site == "mooc" ? .mooc : (activeSite ?? selectedPlatform))
+        AutomationNotifier.shared.dismissIncomplete()
+        stopEverything()
+        lastIncompleteKey = ""
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
+            self?.start(site: site)
+        }
+    }
+
+    func skipIncompleteAutomation() {
+        AutomationNotifier.shared.dismissIncomplete()
+        lastIncompleteKey = ""
+    }
+
+    func startDiscussion() {
+        guard hasDeepSeekKey else {
+            alertMessage = String(localized: "请先在“设置…”中配置 DeepSeek API key。")
+            return
+        }
+        if isRunning {
+            alertMessage = String(localized: "已有任务正在运行，请先停止或等待完成。")
+            return
+        }
+        guard let course = course(for: .mooc) else {
+            alertMessage = String(localized: "请先选择中国大学MOOC课程。")
+            return
+        }
+        captureCourseWindowState()
+        runningCourseName = course.name
+        if moocUseSafari {
+            AutomationNotifier.shared.begin(name: String(localized: "AI 讨论"), body: String(localized: "正在通过 Safari 执行 AI 讨论。"))
+            send("discuss", items: [URLQueryItem(name: "course", value: course.url),
+                                    URLQueryItem(name: "courseName", value: course.name),
+                                    URLQueryItem(name: "scope", value: discussionScope.rawValue),
+                                    URLQueryItem(name: "myName", value: discussionDisplayName),
+                                    URLQueryItem(name: "_", value: String(Int(Date().timeIntervalSince1970 * 1000)))])
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in self?.refreshStatus() }
+        } else {
+            startDiscussionInApp(course)
+        }
+    }
+
+    /// 应用内浏览器跑讨论：不打开、不激活 Safari。
+    private func startDiscussionInApp(_ course: Course) {
+        guard let script = discussionScriptURL() else {
+            alertMessage = String(localized: "找不到 AI 讨论脚本。")
+            return
+        }
+        discussionMode = true
+        AutomationNotifier.shared.begin(name: String(localized: "AI 讨论"),
+                                        body: String(localized: "正在应用内浏览器执行讨论，不打开 Safari。"))
+        let runner = DiscussionInAppRunner { [weak self] code, tail in
+            guard let self else { return }
+            self.discussionMode = false
+            self.discussionRunner = nil
+            self.runningCourseName = nil
+            AutomationNotifier.shared.end()
+            self.reloadReport()
+            self.refreshStatus()
+            let detail = tail.trimmingCharacters(in: .whitespacesAndNewlines)
+            if code == 0 {
+                self.logEvent(String(localized: "AI 讨论完成。"))
+            } else if code == -2 {
+                self.logEvent(String(localized: "AI 讨论已停止。"))
+            } else {
+                let message = detail.isEmpty
+                    ? String(localized: "AI 讨论失败。")
+                    : String(format: String(localized: "AI 讨论失败：%@"), String(detail.suffix(180)))
+                self.alertMessage = message
+                self.logEvent(message)
+            }
+        }
+        discussionRunner = runner
+        runner.start(scriptPath: script, courseURL: course.url, courseName: course.name,
+                     scope: discussionScope.rawValue, myName: discussionDisplayName)
+    }
+
+    private func discussionScriptURL() -> URL? {
+        let candidates: [URL] = [
+            Bundle.main.resourceURL?.appendingPathComponent("discussion_agent.py"),
+            URL(fileURLWithPath: AppPaths.projectDirectory + "/Scripts/Engine/discussion_agent.py"),
+            URL(fileURLWithPath: NSHomeDirectory() + "/Applications/自动化指令引擎.app/Contents/Resources/discussion_agent.py")
+        ].compactMap { $0 }
+        return candidates.first { FileManager.default.fileExists(atPath: $0.path) }
+    }
+
+    func confirmScheduleItem(_ item: ScheduleEntry, deadline: Bool, endDate: Date? = nil) {
+        guard let script = PythonRuntime.script("schedule_confirm.py", in: "Schedule") else {
+            scheduleMessage = String(localized: "找不到确认写入脚本。")
+            return
+        }
+        let date = scheduleDraftDate(item)
+        let category = scheduleDraftCategory(item)
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd'T'HH:mm:ss"
+        let when = formatter.string(from: date)
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: PythonRuntime.executable)
+        var arguments = [script.path, deadline ? "deadline" : "event", category, item.title, when, item.source ?? "", item.title]
+        arguments.append(!deadline && endDate != nil ? formatter.string(from: endDate!) : "")
+        arguments.append(scheduleDraftLocation(item))
+        arguments.append(item.requirements ?? "")
+        p.arguments = arguments
+        let pipe = Pipe(); p.standardOutput = pipe; p.standardError = pipe
+        scheduleRunning = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            do {
+                try p.run(); p.waitUntilExit()
+                let out = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+                DispatchQueue.main.async {
+                    self.scheduleRunning = false
+                    if p.terminationStatus == 0 {
+                        self.scheduleMessage = String(format: String(localized: "已确认并写入日历：%@"), item.title)
+                        self.reloadScheduleReport()
+                    } else {
+                        self.scheduleMessage = String(format: String(localized: "写入失败：%@"), String(out.suffix(240)))
+                    }
+                }
+            } catch {
+                DispatchQueue.main.async { self.scheduleRunning = false; self.scheduleMessage = String(format: String(localized: "写入失败：%@"), error.localizedDescription) }
+            }
+        }
+    }
+
+    func removePendingSchedule(_ item: ScheduleEntry) {
+        scheduleMessage = ""
+        guard let data = try? Data(contentsOf: scheduleReportURL),
+              var root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              var pending = root["pending"] as? [[String: Any]] else {
+            scheduleMessage = String(localized: "读取待确认失败。")
+            return
+        }
+        let target = item.id
+        pending.removeAll { row in
+            let title = row["title"] as? String ?? ""
+            let start = row["start"] as? String ?? ""
+            let reason = row["reason"] as? String ?? ""
+            let source = row["source"] as? String ?? ""
+            return [title, start, reason, source].joined(separator: "|") == target
+        }
+        root["pending"] = pending
+        guard let out = try? JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys]) else {
+            scheduleMessage = String(localized: "保存待确认失败。")
+            return
+        }
+        do {
+            try out.write(to: scheduleReportURL, options: .atomic)
+            scheduleDraftDates[item.id] = nil
+            scheduleDraftEndDates[item.id] = nil
+            scheduleDraftCategories[item.id] = nil
+            scheduleDraftLocations[item.id] = nil
+            // Remember the dismissal so the next nightly run does not put the
+            // same pending item back.
+            recordScheduleSuppression(title: item.title, start: item.start, calendar: item.calendar)
+            reloadScheduleReport()
+            // Silent: the row disappears from the report, no notice box.
+            scheduleMessage = ""
+        } catch {
+            scheduleMessage = String(format: String(localized: "移除失败：%@"), error.localizedDescription)
+        }
+    }
+
+    func recordScheduleSuppression(title: String, start: String?, calendar: String?) {
+        guard let script = PythonRuntime.script("schedule_edit.py", in: "Schedule") else { return }
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: PythonRuntime.executable)
+        p.arguments = [script.path, "suppress", title, start ?? "", calendar ?? ""]
+        p.standardOutput = FileHandle.nullDevice
+        p.standardError = FileHandle.nullDevice
+        DispatchQueue.global(qos: .utility).async {
+            try? p.run()
+            p.waitUntilExit()
+        }
+    }
+
+    func openDiscussionReport() {
+        if discussionReportExists { NSWorkspace.shared.open(discussionReportURL) }
+    }
+
+    func cardTint(_ fallback: Color, key: String) -> Color {
+        guard let raw = cardColors[key], let palette = CardPalette.stored(raw) else { return fallback }
+        return palette.color
+    }
+
+    func cardIcon(_ fallback: String, key: String) -> String {
+        cardIcons[key] ?? fallback
+    }
+
+    func setCardColor(_ palette: CardPalette, key: String) {
+        var updated = cardColors
+        updated[key] = palette.rawValue
+        cardColors = updated
+    }
+
+    func setCardIcon(_ symbol: String, key: String) {
+        var updated = cardIcons
+        updated[key] = symbol
+        cardIcons = updated
+    }
+
+    func reloadReport() {
+        reportText = (try? String(contentsOf: discussionReportURL, encoding: .utf8)) ?? ""
+    }
+
+    var scheduleReportURL: URL {
+        URL(fileURLWithPath: AppPaths.dataDirectory + "/schedule_report.json")
+    }
+
+    var scheduleVoluntaryEntries: [ScheduleEntry] {
+        (scheduleReport?.skipped ?? []).filter(\.isVoluntaryEntry)
+    }
+
+    func reloadScheduleReport() {
+        do {
+            let data = try Data(contentsOf: scheduleReportURL)
+            let decoded = try JSONDecoder().decode(ScheduleReport.self, from: data)
+            scheduleReport = nil
+            scheduleReport = decoded
+        } catch {
+            scheduleReport = nil
+            AutomationNotifier.shared.showNotice(
+                title: String(localized: "日程看板"),
+                body: String(format: String(localized: "刷新日程看板失败：%@"), error.localizedDescription))
+        }
+        for item in (scheduleReport?.pending ?? []) + (scheduleReport?.skipped ?? []) {
+            if item.ai_resolved == true,
+               let start = parseScheduleDate(item.start) ?? parseScheduleDate(item.end) {
+                let end = parseScheduleDate(item.end) ?? Calendar.current.date(byAdding: .hour, value: 2, to: start) ?? start
+                scheduleDraftDates[item.id] = item.isDeadlineLike ? (parseScheduleDate(item.end) ?? start) : start
+                scheduleDraftEndDates[item.id] = end
+            }
+            if scheduleDraftDates[item.id] == nil {
+                let preferred = item.isDeadlineLike
+                    ? (parseScheduleDate(item.end) ?? parseScheduleDate(item.start))
+                    : (parseScheduleDate(item.start) ?? parseScheduleDate(item.end))
+                if let known = preferred {
+                    scheduleDraftDates[item.id] = known
+                } else {
+                    let base = Calendar.current.date(byAdding: .day, value: 1, to: Calendar.current.startOfDay(for: Date())) ?? Date()
+                    scheduleDraftDates[item.id] = Calendar.current.date(byAdding: .hour, value: item.isDeadlineLike ? 20 : 9, to: base) ?? base
+                }
+            }
+            if scheduleDraftEndDates[item.id] == nil {
+                let start = scheduleDraftDates[item.id] ?? Date()
+                scheduleDraftEndDates[item.id] = parseScheduleDate(item.end) ?? Calendar.current.date(byAdding: .hour, value: 2, to: start) ?? start
+            }
+            if scheduleDraftCategories[item.id] == nil {
+                scheduleDraftCategories[item.id] = item.calendar ?? "个人"
+            }
+            if scheduleDraftLocations[item.id] == nil {
+                scheduleDraftLocations[item.id] = item.suggestedLocation
+            }
+        }
+        let visibleIDs = Set(((scheduleReport?.pending ?? []) + (scheduleReport?.skipped ?? [])).map(\.id))
+        scheduleDraftLocations = scheduleDraftLocations.filter { visibleIDs.contains($0.key) }
+    }
+
+    func reloadUpcomingExams() {
+        let now = Date()
+        let horizon = now.addingTimeInterval(21 * 24 * 60 * 60)
+        upcomingExamsLoading = true
+        upcomingExamsError = nil
+        // Important matters can live in any of the user's schedule calendars:
+        // course exams in 课程与考试, meetings/trips in 个人, etc.
+        let calendars = Set(scheduleCategoryRules.map(\.calendar)).sorted()
+        CalendarService.shared.listEvents(from: now.addingTimeInterval(-6 * 3600),
+                                          to: horizon,
+                                          calendarTitles: calendars) { [weak self] events, error in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.upcomingExamsLoading = false
+                if let error {
+                    self.upcomingExams = []
+                    self.upcomingExamsError = error
+                    return
+                }
+                let formatter = DateFormatter()
+                formatter.locale = Locale(identifier: "en_US_POSIX")
+                formatter.timeZone = .current
+                formatter.dateFormat = "yyyy-MM-dd'T'HH:mm:ss"
+                var seen = Set<String>()
+                var matters: [UpcomingExam] = []
+                for event in events {
+                    guard let kind = ImportantMatterKind.classify(event.title) else { continue }
+                    let start = formatter.string(from: event.start)
+                    let end = formatter.string(from: event.end)
+                    let key = event.uid.isEmpty ? "\(event.title)|\(start)" : "\(event.uid)|\(start)"
+                    guard seen.insert(key).inserted else { continue }
+                    matters.append(UpcomingExam(id: key, uid: event.uid, kind: kind,
+                                                title: event.title,
+                                                calendar: event.calendar, start: start, end: end,
+                                                location: event.location, notes: event.notes))
+                }
+                matters.sort { ($0.startDate ?? .distantFuture) < ($1.startDate ?? .distantFuture) }
+                self.upcomingExams = matters
+                self.upcomingExamsError = nil
+            }
+        }
+    }
+
+    private var adviceCacheURL: URL {
+        URL(fileURLWithPath: AppPaths.dataDirectory + "/ai_advice.json")
+    }
+
+    private func loadAdviceSettings() {
+        adviceEnabled = defaults.bool(forKey: "native_adviceEnabled")
+        if let raw = defaults.string(forKey: "native_adviceFrequency"),
+           let frequency = AIAdviceFrequency(rawValue: raw) {
+            adviceFrequency = frequency
+        }
+        if let next = defaults.object(forKey: "native_adviceNextFire") as? Double {
+            adviceNextFire = Date(timeIntervalSince1970: next)
+        }
+        if let data = try? Data(contentsOf: adviceCacheURL),
+           let cached = try? JSONDecoder().decode(AIAdviceContent.self, from: data) {
+            adviceContent = cached
+        }
+        // v3：下次推送改为“上次生成时间 + 频率”，不再依赖固定的每日时刻。
+        let scheduleVersion = defaults.integer(forKey: "native_adviceScheduleVersion")
+        if scheduleVersion < 3 {
+            defaults.set(3, forKey: "native_adviceScheduleVersion")
+            if adviceEnabled {
+                scheduleNextAdvice()
+            }
+        } else if adviceEnabled, adviceNextFire == nil {
+            scheduleNextAdvice()
+        }
+        adviceReady = true
+        if adviceEnabled {
+            startAdviceTimer()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+                self?.checkAdviceSchedule()
+            }
+        }
+    }
+
+    func setAdviceEnabled(_ enabled: Bool) {
+        adviceEnabled = enabled
+        defaults.set(enabled, forKey: "native_adviceEnabled")
+        if enabled {
+            scheduleNextAdvice()
+            startAdviceTimer()
+            checkAdviceSchedule()
+        } else {
+            adviceNextFire = nil
+            defaults.removeObject(forKey: "native_adviceNextFire")
+            adviceTimer?.invalidate()
+            adviceTimer = nil
+        }
+    }
+
+    func setAdviceFrequency(_ frequency: AIAdviceFrequency) {
+        adviceFrequency = frequency
+        defaults.set(frequency.rawValue, forKey: "native_adviceFrequency")
+        if adviceEnabled {
+            scheduleNextAdvice()
+            checkAdviceSchedule()
+        }
+    }
+
+    private func startAdviceTimer() {
+        adviceTimer?.invalidate()
+        let timer = Timer(timeInterval: 30, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.checkAdviceSchedule() }
+        }
+        timer.tolerance = 10
+        RunLoop.main.add(timer, forMode: .common)
+        adviceTimer = timer
+    }
+
+    /// 下次推送 = 上次生成时间 + 所选频率。
+    /// 还没有生成过建议时，以当前时刻为起点，避免首次开启就立刻请求。
+    private func scheduleNextAdvice(from anchor: Date? = nil) {
+        let base: Date
+        if let anchor {
+            base = anchor
+        } else if let generated = adviceContent.flatMap({ HumanDate.parse($0.generatedAt) }) {
+            base = generated
+        } else {
+            base = Date()
+        }
+        let next = advanceAdviceDate(base)
+        adviceNextFire = next
+        defaults.set(next.timeIntervalSince1970, forKey: "native_adviceNextFire")
+    }
+
+    private func advanceAdviceDate(_ date: Date) -> Date {
+        let calendar = Calendar.current
+        switch adviceFrequency {
+        case .daily:
+            return calendar.date(byAdding: .day, value: 1, to: date) ?? date.addingTimeInterval(86400)
+        case .weekly:
+            return calendar.date(byAdding: .day, value: 7, to: date) ?? date.addingTimeInterval(7 * 86400)
+        case .biweekly:
+            return calendar.date(byAdding: .day, value: 14, to: date) ?? date.addingTimeInterval(14 * 86400)
+        case .monthly:
+            return calendar.date(byAdding: .month, value: 1, to: date) ?? date.addingTimeInterval(30 * 86400)
+        }
+    }
+
+    private func checkAdviceSchedule() {
+        guard adviceReady, adviceEnabled, !adviceLoading else { return }
+        guard let next = adviceNextFire else {
+            scheduleNextAdvice()
+            return
+        }
+        guard Date() >= next else { return }
+        // 不在这里预先推进下次时间：成功时按生成时刻重算，失败时按当前时刻重算。
+        generateAIAdvice(scheduled: true)
+    }
+
+    func requestAIAdvice() {
+        guard !adviceLoading else { return }
+        adviceError = nil
+        generateAIAdvice(scheduled: false)
+    }
+
+    private func generateAIAdvice(scheduled: Bool) {
+        guard !adviceLoading else { return }
+        guard let key = KeychainStore.read(), !key.isEmpty else {
+            finishAdviceFailure(String(localized: "请先在“设置…”中配置 DeepSeek API Key。"), scheduled: scheduled)
+            return
+        }
+        adviceLoading = true
+        adviceError = nil
+        let now = Date()
+        let spanDays = adviceFrequency.spanDays
+        let span = TimeInterval(spanDays * 24 * 60 * 60)
+        let configuredCalendars = Set(scheduleCategoryRules.map(\.calendar)).sorted()
+        CalendarService.shared.listEvents(
+            from: now,
+            to: now.addingTimeInterval(span),
+            calendarTitles: configuredCalendars
+        ) { [weak self] events, error in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if let error {
+                    self.finishAdviceFailure(error, scheduled: scheduled)
+                    return
+                }
+                let context = self.adviceContext(events)
+                self.requestAdviceText(key: key, context: context,
+                                       spanDays: spanDays, scheduled: scheduled)
+            }
+        }
+    }
+
+    private func adviceContext(_ events: [CalendarEventInfo]) -> String {
+        guard !events.isEmpty else { return "（近期日历没有事件）" }
+        let iso = DateFormatter()
+        iso.locale = Locale(identifier: "en_US_POSIX")
+        iso.timeZone = .current
+        iso.dateFormat = "yyyy-MM-dd'T'HH:mm:ss"
+        return events.prefix(150).map { event in
+            let range = HumanDate.range(start: iso.string(from: event.start),
+                                        end: iso.string(from: event.end))
+            return "\(range)  \(event.title)  [\(event.calendar)]"
+        }.joined(separator: "\n")
+    }
+
+    private func requestAdviceText(key: String, context: String,
+                                   spanDays: Int, scheduled: Bool) {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.dateFormat = "yyyy年M月d日 HH:mm"
+        let prompt = """
+        你是校园生活规划顾问。当前时间：\(formatter.string(from: Date()))。
+        以下是用户未来 \(spanDays) 天的系统日历：
+        \(context)
+
+        请严格按这个未来 \(spanDays) 天的时间跨度分析课程、作业、考试的时间密度和间隔，分别给出三段建议：
+        1. 日程规划：如何安排任务、复习与空闲时间；
+        2. 心理调适：如何应对压力、保持稳定；
+        3. 生活节奏：睡眠、饮食、运动与休息的节奏。
+        每段约 200 个汉字（180-220 字），要具体、可执行，不虚构日历外的事实，不做医学诊断。
+        只输出严格 JSON，不要 Markdown，不要解释：
+        {"schedule":"...","mind":"...","rhythm":"..."}
+        """
+        guard let url = URL(string: "https://api.deepseek.com/chat/completions") else {
+            finishAdviceFailure(String(localized: "AI 接口地址无效"), scheduled: scheduled)
+            return
+        }
+        let body: [String: Any] = [
+            "model": "deepseek-chat",
+            "messages": [["role": "user", "content": prompt]],
+            "max_tokens": 1600,
+            "temperature": 0.7,
+            "response_format": ["type": "json_object"]
+        ]
+        guard let payload = try? JSONSerialization.data(withJSONObject: body) else {
+            finishAdviceFailure(String(localized: "无法构造 AI 请求"), scheduled: scheduled)
+            return
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 90
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        request.httpBody = payload
+        URLSession.shared.dataTask(with: request) { [weak self] data, response, error in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if let error {
+                    self.finishAdviceFailure(String(format: String(localized: "AI 请求失败：%@"), error.localizedDescription), scheduled: scheduled)
+                    return
+                }
+                if let http = response as? HTTPURLResponse, http.statusCode != 200 {
+                    self.finishAdviceFailure(String(format: String(localized: "AI 请求失败：HTTP %lld"), http.statusCode), scheduled: scheduled)
+                    return
+                }
+                guard let data,
+                      let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                    self.finishAdviceFailure(String(localized: "AI 返回格式无法解析"), scheduled: scheduled)
+                    return
+                }
+                if let usage = root["usage"] as? [String: Any] {
+                    AIUsageLedger.record(source: "advice",
+                                         model: root["model"] as? String ?? "deepseek-chat",
+                                         usage: usage)
+                    self.aiUsage = AIUsageLedger.today()
+                }
+                guard let choices = root["choices"] as? [[String: Any]],
+                      let message = choices.first?["message"] as? [String: Any],
+                      let raw = message["content"] as? String else {
+                    self.finishAdviceFailure(String(localized: "AI 返回格式无法解析"), scheduled: scheduled)
+                    return
+                }
+                var cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                cleaned = cleaned.replacingOccurrences(of: "^```(?:json)?\\s*", with: "",
+                                                       options: .regularExpression)
+                cleaned = cleaned.replacingOccurrences(of: "\\s*```$", with: "",
+                                                       options: .regularExpression)
+                guard let contentData = cleaned.data(using: .utf8),
+                      let reply = try? JSONDecoder().decode(AIAdvicePayload.self, from: contentData),
+                      !reply.schedule.isEmpty, !reply.mind.isEmpty, !reply.rhythm.isEmpty else {
+                    self.finishAdviceFailure(String(localized: "AI 返回的建议不完整"), scheduled: scheduled)
+                    return
+                }
+                let iso = DateFormatter()
+                iso.locale = Locale(identifier: "en_US_POSIX")
+                iso.dateFormat = "yyyy-MM-dd'T'HH:mm:ss"
+                let generatedDate = Date()
+                let content = AIAdviceContent(schedule: reply.schedule,
+                                              mind: reply.mind,
+                                              rhythm: reply.rhythm,
+                                              generatedAt: iso.string(from: generatedDate),
+                                              spanDays: spanDays)
+                self.adviceLoading = false
+                self.adviceError = nil
+                self.adviceContent = content
+                self.saveAdviceContent(content)
+                // 下次推送从上一次生成完成的时刻起算。
+                self.scheduleNextAdvice(from: generatedDate)
+                if scheduled {
+                    AutomationNotifier.shared.showAIAdvice(content, scheduled: true)
+                }
+            }
+        }.resume()
+    }
+
+    private func finishAdviceFailure(_ message: String, scheduled: Bool) {
+        adviceLoading = false
+        adviceError = message
+        // 定时触发失败后按当前时刻顺延一个频率，避免 30 秒后反复重试。
+        // 手动分析失败时只在原定时间已过的情况下顺延。
+        if adviceEnabled, scheduled || (adviceNextFire.map { $0 <= Date() } ?? false) {
+            scheduleNextAdvice(from: Date())
+        }
+        AutomationNotifier.shared.showNotice(title: String(localized: "AI 建议"), body: message)
+    }
+
+    private func saveAdviceContent(_ content: AIAdviceContent) {
+        guard let data = try? JSONEncoder().encode(content) else { return }
+        let dir = adviceCacheURL.deletingLastPathComponent()
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try? data.write(to: adviceCacheURL, options: .atomic)
+    }
+
+    func scheduleDraftDate(_ item: ScheduleEntry) -> Date {
+        scheduleDraftDates[item.id] ?? Date()
+    }
+
+    func setScheduleDraftDate(_ item: ScheduleEntry, _ date: Date) {
+        scheduleDraftDates[item.id] = date
+        if !item.isDeadlineLike, let end = scheduleDraftEndDates[item.id], end <= date {
+            scheduleDraftEndDates[item.id] = Calendar.current.date(byAdding: .hour, value: 1, to: date) ?? date
+        }
+    }
+
+    func scheduleDraftEndDate(_ item: ScheduleEntry) -> Date {
+        if let end = scheduleDraftEndDates[item.id] { return end }
+        return Calendar.current.date(byAdding: .hour, value: 2, to: scheduleDraftDate(item)) ?? scheduleDraftDate(item)
+    }
+
+    func setScheduleDraftEndDate(_ item: ScheduleEntry, _ date: Date) {
+        let start = scheduleDraftDate(item)
+        scheduleDraftEndDates[item.id] = date > start ? date : (Calendar.current.date(byAdding: .hour, value: 1, to: start) ?? start)
+    }
+
+    func scheduleLogicalCategory(_ value: String?) -> String {
+        guard let value, !value.isEmpty else { return "个人" }
+        if ScheduleCategoryRule.categoryOrder.contains(value) { return value }
+        return scheduleCategoryRules.first(where: { $0.calendar == value })?.category ?? "个人"
+    }
+
+    func scheduleDraftCategory(_ item: ScheduleEntry) -> String {
+        scheduleLogicalCategory(scheduleDraftCategories[item.id] ?? item.calendar)
+    }
+
+    func setScheduleDraftCategory(_ item: ScheduleEntry, _ value: String) {
+        scheduleDraftCategories[item.id] = value
+    }
+
+    func scheduleDraftLocation(_ item: ScheduleEntry) -> String {
+        scheduleDraftLocations[item.id] ?? item.suggestedLocation
+    }
+
+    func setScheduleDraftLocation(_ item: ScheduleEntry, _ value: String) {
+        scheduleDraftLocations[item.id] = value
+    }
+
+    // MARK: Schedule category calendar + reminder settings
+
+    func scheduleCategoryRule(_ category: String) -> ScheduleCategoryRule {
+        scheduleCategoryRules.first(where: { $0.category == category })
+            ?? ScheduleCategoryRule.defaults.first(where: { $0.category == category })
+            ?? ScheduleCategoryRule(category: category, calendar: category, reminders: [])
+    }
+
+    func scheduleCalendarOptions(for rule: ScheduleCategoryRule) -> [String] {
+        var options = scheduleCalendarTitles
+        if !options.contains(rule.calendar) { options.append(rule.calendar) }
+        return options
+    }
+
+    func loadScheduleCategoryRules() {
+        guard let data = try? Data(contentsOf: Self.scheduleCategoryConfigURL),
+              let config = try? JSONDecoder().decode(ScheduleCategoryConfig.self, from: data) else { return }
+        var saved: [String: ScheduleCategoryRule] = [:]
+        for rule in config.categories {
+            var cleaned = rule
+            cleaned.calendar = cleaned.calendar.trimmingCharacters(in: .whitespacesAndNewlines)
+            if cleaned.calendar.isEmpty { cleaned.calendar = cleaned.category }
+            cleaned.reminders = Array(Set(cleaned.reminders)).sorted().prefix(3).map { $0 }
+            saved[cleaned.category] = cleaned
+        }
+        scheduleCategoryRules = ScheduleCategoryRule.defaults.map { fallback in
+            saved[fallback.category] ?? fallback
+        }
+    }
+
+    func persistScheduleCategoryRules() {
+        let url = Self.scheduleCategoryConfigURL
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(),
+                                                 withIntermediateDirectories: true)
+        let config = ScheduleCategoryConfig(version: 1, categories: scheduleCategoryRules)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        guard let data = try? encoder.encode(config) else { return }
+        try? data.write(to: url, options: .atomic)
+    }
+
+    func setScheduleCategoryCalendar(_ category: String, calendar: String) {
+        guard let index = scheduleCategoryRules.firstIndex(where: { $0.category == category }) else { return }
+        scheduleCategoryRules[index].calendar = calendar
+        persistScheduleCategoryRules()
+    }
+
+    func addScheduleCategoryReminder(_ category: String, minutes: Int) {
+        guard let index = scheduleCategoryRules.firstIndex(where: { $0.category == category }) else { return }
+        guard scheduleCategoryRules[index].reminders.count < 3 else { return }
+        guard !scheduleCategoryRules[index].reminders.contains(minutes) else { return }
+        scheduleCategoryRules[index].reminders = (scheduleCategoryRules[index].reminders + [minutes]).sorted()
+        persistScheduleCategoryRules()
+    }
+
+    func removeScheduleCategoryReminder(_ category: String, minutes: Int) {
+        guard let index = scheduleCategoryRules.firstIndex(where: { $0.category == category }) else { return }
+        scheduleCategoryRules[index].reminders.removeAll { $0 == minutes }
+        persistScheduleCategoryRules()
+    }
+
+    func clearScheduleCategoryReminders(_ category: String) {
+        guard let index = scheduleCategoryRules.firstIndex(where: { $0.category == category }) else { return }
+        scheduleCategoryRules[index].reminders = []
+        persistScheduleCategoryRules()
+    }
+
+    func resetScheduleCategoryRules() {
+        scheduleCategoryRules = ScheduleCategoryRule.defaults
+        persistScheduleCategoryRules()
+    }
+
+    func refreshScheduleCalendars() {
+        guard !scheduleCalendarLoading else { return }
+        scheduleCalendarLoading = true
+        CalendarService.shared.listWritableCalendarTitles { [weak self] titles, error in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.scheduleCalendarLoading = false
+                if let error {
+                    self.scheduleCalendarAccessMessage = error
+                } else {
+                    self.scheduleCalendarTitles = titles
+                    self.scheduleCalendarAccessMessage = titles.isEmpty
+                        ? String(localized: "没有可写入的系统日历，请先在日历 App 中新建日历。")
+                        : ""
+                }
+            }
+        }
+    }
+
+    func openCalendarPrivacySettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Calendars") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    func parseScheduleDate(_ value: String?) -> Date? {
+        guard let value, !value.isEmpty else { return nil }
+        let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX"); f.dateFormat = "yyyy-MM-dd'T'HH:mm:ss"
+        return f.date(from: value)
+    }
+
+    func beginEditSchedule(_ item: ScheduleEntry) {
+        scheduleEditTitle = item.title
+        let start = parseScheduleDate(item.start) ?? Calendar.current.date(byAdding: .hour, value: 1, to: Date()) ?? Date()
+        scheduleEditStart = start
+        scheduleEditEnd = parseScheduleDate(item.end) ?? Calendar.current.date(byAdding: .hour, value: 2, to: start) ?? start
+        scheduleEditCategory = scheduleLogicalCategory(item.calendar)
+        // The report's today/tomorrow rows come from Calendar and may not carry
+        // a location.  Read the event's own location so the edit sheet never
+        // opens blank for an event that already has one.
+        let reportLocation = item.suggestedLocation
+        scheduleEditLocation = reportLocation.isEmpty
+            ? CalendarService.shared.eventLocation(title: item.title, start: start)
+            : reportLocation
+        editingSchedule = item
+    }
+
+    func removeSchedule(_ item: ScheduleEntry) {
+        // Use this row's own start time. The old code passed the global edit
+        // draft (scheduleEditStart), which could be a completely different day
+        // and made the calendar lookup fail.
+        let start = item.startDate ?? scheduleEditStart
+        let end = item.endDate ?? start
+        let snapshot = scheduleReport
+        // Remove the row from the report immediately; the calendar + report
+        // file are then updated in one script. No success banner is shown.
+        scheduleMessage = ""
+        removeScheduleFromReportLocally(item)
+        runScheduleEdit(mode: "remove", item: item, title: item.title, start: start, end: end,
+                        category: scheduleLogicalCategory(item.calendar),
+                        location: item.suggestedLocation, rollback: snapshot)
+    }
+
+    /// Remove one row from all in-memory report lists so the UI updates at
+    /// once, without waiting for the Calendar AppleScript round-trip.
+    func removeScheduleFromReportLocally(_ item: ScheduleEntry) {
+        guard var report = scheduleReport else { return }
+        let targetKey = scheduleContentKey(item.title)
+        let targetDay = String((item.start ?? "").prefix(10))
+        func matches(_ row: ScheduleEntry) -> Bool {
+            if row.id == item.id { return true }
+            guard !targetKey.isEmpty, scheduleContentKey(row.title) == targetKey else { return false }
+            let rowDay = String((row.start ?? "").prefix(10))
+            return targetDay.isEmpty || rowDay.isEmpty || rowDay == targetDay
+        }
+        report.created.removeAll(where: matches)
+        report.updated.removeAll(where: matches)
+        report.pending.removeAll(where: matches)
+        report.skipped.removeAll(where: matches)
+        report.today?.removeAll(where: matches)
+        report.tomorrow?.removeAll(where: matches)
+        report.day_after?.removeAll(where: matches)
+        scheduleReport = report
+        scheduleDraftDates[item.id] = nil
+        scheduleDraftEndDates[item.id] = nil
+        scheduleDraftCategories[item.id] = nil
+        scheduleDraftLocations[item.id] = nil
+    }
+
+    private func scheduleContentKey(_ title: String) -> String {
+        var value = title
+        value = value.replacingOccurrences(of: #"^⏰[^｜|]*[｜|]"#, with: "", options: .regularExpression)
+        value = value.replacingOccurrences(of: #"[（(][^）)]*[）)]"#, with: "", options: .regularExpression)
+        value = value.replacingOccurrences(of: #"当堂|随堂|堂上|课上|课堂|当场|现场"#, with: "", options: .regularExpression)
+        value = value.replacingOccurrences(of: #"提交|上交|补交|截止|DDL|ddl|作业|任务"#, with: "", options: .regularExpression)
+        value = value.replacingOccurrences(of: #"交$"#, with: "", options: .regularExpression)
+        value = value.replacingOccurrences(of: #"[^\u4e00-\u9fa5A-Za-z0-9]"#, with: "", options: .regularExpression)
+        return value.lowercased()
+    }
+
+    func saveScheduleEdit() {
+        guard let item = editingSchedule else { return }
+        runScheduleEdit(mode: "update", item: item, title: scheduleEditTitle,
+                        start: scheduleEditStart, end: scheduleEditEnd,
+                        category: scheduleEditCategory,
+                        location: scheduleEditLocation.trimmingCharacters(in: .whitespacesAndNewlines))
+        editingSchedule = nil
+    }
+
+    private func runScheduleEdit(mode: String, item: ScheduleEntry, title: String, start: Date, end: Date, category: String, location: String = "", rollback: ScheduleReport? = nil) {
+        guard let script = PythonRuntime.script("schedule_edit.py", in: "Schedule") else {
+            if let rollback { scheduleReport = rollback }
+            scheduleMessage = String(localized: "找不到日程修改脚本。"); return
+        }
+        let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX"); f.dateFormat = "yyyy-MM-dd'T'HH:mm:ss"
+        var args = [script.path, mode]
+        if mode == "remove" {
+            args += [item.title, item.start ?? f.string(from: start), item.uid ?? "", item.calendar ?? category]
+        } else {
+            args += [item.title, item.start ?? f.string(from: start), item.calendar ?? category,
+                     title, f.string(from: start), f.string(from: end), location]
+        }
+        let p = Process(); p.executableURL = URL(fileURLWithPath: PythonRuntime.executable); p.arguments = args
+        let pipe = Pipe(); p.standardOutput = pipe; p.standardError = pipe
+        scheduleRunning = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            do {
+                try p.run(); p.waitUntilExit()
+                let out = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+                DispatchQueue.main.async {
+                    self.scheduleRunning = false
+                    if p.terminationStatus == 0 {
+                        if mode == "remove" {
+                            // Already removed locally before the script ran;
+                            // stay silent so no notice box appears.
+                        } else {
+                            self.reloadScheduleReport()
+                            self.scheduleMessage = String(format: String(localized: "日程已更新：%@"), item.title)
+                        }
+                    } else {
+                        self.reloadScheduleReport()
+                        if let rollback { self.scheduleReport = rollback }
+                        self.scheduleMessage = String(format: String(localized: "修改失败：%@"), String(out.suffix(240)))
+                    }
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    self.scheduleRunning = false
+                    if let rollback { self.scheduleReport = rollback }
+                    self.scheduleMessage = String(format: String(localized: "修改失败：%@"), error.localizedDescription)
+                }
+            }
+        }
+    }
+
+    func openNotificationSettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    func refreshAccessibilityStatus() {
+        let trusted = AccessibilityPermission.trusted
+        if accessibilityTrusted != trusted { accessibilityTrusted = trusted }
+    }
+
+    func requestNotificationPermission() {
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { granted, _ in
+            DispatchQueue.main.async {
+                self.notificationsAuthorized = granted
+                if !granted { self.openNotificationSettings() }
+            }
+        }
+    }
+
+    func moveCourseImportTask(_ source: String, before target: String?) {
+        courseImportTaskOrder = moving(courseImportTaskOrder, source, before: target)
+    }
+
+    var courseImportWeekdayName: String {
+        let names = [1: String(localized: "周日"), 2: String(localized: "周一"), 3: String(localized: "周二"), 4: String(localized: "周三"), 5: String(localized: "周四"), 6: String(localized: "周五"), 7: String(localized: "周六")]
+        return names[courseImportWeekday] ?? String(localized: "周一")
+    }
+
+    private func startCourseImportTimer() {
+        courseImportTimer?.invalidate()
+        courseImportProgressTimer?.invalidate()
+        let timer = Timer(timeInterval: 30, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.checkCourseImportSchedule() }
+        }
+        timer.tolerance = 10
+        RunLoop.main.add(timer, forMode: .common)
+        courseImportTimer = timer
+        checkCourseImportSchedule()
+    }
+
+    func checkCourseImportSchedule() {
+        guard courseImportAutoEnabled, courseImportScheduleEnabled || courseImportExamEnabled,
+              !isBusy, !courseImportRunning else { return }
+        let cal = Calendar.current
+        let now = Date()
+        guard cal.component(.weekday, from: now) == courseImportWeekday else { return }
+        let target = cal.date(bySettingHour: cal.component(.hour, from: courseImportTime),
+                              minute: cal.component(.minute, from: courseImportTime),
+                              second: 0, of: now) ?? now
+        guard now >= target else { return }
+        let comps = cal.dateComponents([.yearForWeekOfYear, .weekOfYear], from: now)
+        let weekKey = "\(comps.yearForWeekOfYear ?? 0)-\(comps.weekOfYear ?? 0)"
+        guard courseImportLastWeek != weekKey else { return }
+        courseImportLastWeek = weekKey
+        defaults.set(weekKey, forKey: "native_courseImportLastWeek")
+        startCourseImport()
+    }
+
+    private func startCourseImportProgressMonitor(path: String) {
+        stopCourseImportProgressMonitor()
+        let timer = Timer(timeInterval: 0.4, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                self.progressClock = Date()
+                guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
+                      let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let phase = object["phase"] as? String, !phase.isEmpty else { return }
+                if phase != self.courseImportPhase {
+                    self.courseImportPhase = phase
+                    self.courseImportStageStartedAt = Date()
+                }
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        courseImportProgressTimer = timer
+    }
+
+    private func stopCourseImportProgressMonitor() {
+        courseImportProgressTimer?.invalidate()
+        courseImportProgressTimer = nil
+    }
+
+    private func startProgressMonitor(path: String) {
+        stopProgressMonitor()
+        let timer = Timer(timeInterval: 0.8, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.readProgress(path: path) }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        scheduleProgressTimer = timer
+    }
+
+    private func stopProgressMonitor() {
+        scheduleProgressTimer?.invalidate()
+        scheduleProgressTimer = nil
+        scheduleLiveApp = ""
+        scheduleLiveChat = ""
+        scheduleLiveState = ""
+    }
+
+    private func readProgress(path: String) {
+        progressClock = Date()
+        guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+        let app = object["app"] as? String ?? ""
+        let chat = object["chat"] as? String ?? ""
+        let state = object["state"] as? String ?? ""
+        let remaining = object["remaining"] as? Int ?? 0
+        let message = object["message"] as? String ?? ""
+        if scheduleLiveApp != app {
+            scheduleLiveApp = app
+            if schedulePhase == .extracting, !app.isEmpty,
+               let index = selectedChatApps.firstIndex(of: app) {
+                scheduleStageIndex = index
+                scheduleStageStartedAt = Date()
+            }
+        }
+        if scheduleLiveChat != chat { scheduleLiveChat = chat }
+        if scheduleLiveRemaining != remaining { scheduleLiveRemaining = remaining }
+        if scheduleLiveMessage != message { scheduleLiveMessage = message }
+        if scheduleLiveState != state {
+            let previous = scheduleLiveState
+            scheduleLiveState = state
+            handleScheduleLiveState(previous: previous, app: app, state: state)
+        }
+    }
+
+    private func handleScheduleLiveState(previous: String, app: String, state: String) {
+        guard scheduleRunning, schedulePhase == .extracting else { return }
+        guard state == "login" || previous == "login" else { return }
+        let name: String
+        switch app {
+        case "wechat": name = String(localized: "微信")
+        case "qq": name = "QQ"
+        case "wecom": name = String(localized: "企业微信")
+        default: name = String(localized: "聊天软件")
+        }
+        let body: String
+        if state == "login" {
+            body = String(format: String(localized: "%@尚未登录，正在等待扫码登录（最多 %lld 秒），登录后会自动继续。"), name, chatLoginTimeout)
+        } else {
+            body = String(format: String(localized: "%@登录完成，继续提取聊天记录。"), name)
+        }
+        AutomationNotifier.shared.begin(name: String(localized: "聊天日程提取"), body: body,
+                                        allowDelay: dailyRunKeyInProgress != nil)
+    }
+
+    private func startDailyTimer() {
+        dailyTimer?.invalidate()
+        let timer = Timer(timeInterval: 15, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.checkDailySchedule() }
+        }
+        timer.tolerance = 5
+        RunLoop.main.add(timer, forMode: .common)
+        dailyTimer = timer
+        if dailyActivity == nil {
+            dailyActivity = ProcessInfo.processInfo.beginActivity(
+                options: [.userInitiated, .background],
+                reason: "自动化指令每日定时执行"
+            )
+        }
+    }
+
+    func checkDailySchedule() {
+        let cal = Calendar.current
+        let now = Date()
+        let targetComponents = cal.dateComponents([.hour, .minute], from: scheduleDailyTime)
+        guard scheduleDailyEnabled, !isBusy,
+              dailyInquiryKey == nil,
+              delayedScheduleWorkItem == nil else { return }
+        guard let target = cal.date(bySettingHour: targetComponents.hour ?? 0,
+                                    minute: targetComponents.minute ?? 0,
+                                    second: 0, of: now) else { return }
+        guard now >= target else { return }
+        let key = String(format: "%04d-%02d-%02d",
+                         cal.component(.year, from: now),
+                         cal.component(.month, from: now),
+                         cal.component(.day, from: now))
+        guard defaults.string(forKey: "native_scheduleDailyLastDate") != key else { return }
+        if !AccessibilityPermission.trusted {
+            if defaults.string(forKey: "native_scheduleDailyPermissionDate") != key {
+                defaults.set(key, forKey: "native_scheduleDailyPermissionDate")
+                AccessibilityPermission.request()
+                alertMessage = String(localized: "每日定时执行需要辅助功能权限。请在“系统设置 → 隐私与安全性 → 辅助功能”中勾选“自动化指令”；授权后会自动补执行。")
+            }
+            return
+        }
+        scheduleMessage = ""
+        if scheduleUnattended {
+            // 无人值守：直接发系统通知并开始后台提取，通知正文使用“后台”措辞。
+            _ = startScheduleExtraction(dailyKey: key, skipIdle: true)
+        } else {
+            presentDailyInquiry(key: key)
+        }
+    }
+
+    private enum DailyInquiryDecision {
+        case start
+        case stop
+        case delay
+    }
+
+    /// 未勾选无人值守时的定时询问：允许操作 / 停止 / 15 分钟后运行。
+    /// 通知保留一分钟；一分钟内没有选择就直接开始。
+    private func presentDailyInquiry(key: String) {
+        // 先记下当天，避免 15 秒轮询重复弹询问。
+        defaults.set(key, forKey: "native_scheduleDailyLastDate")
+        dailyInquiryKey = key
+        AutomationNotifier.shared.askSchedulePermission(
+            title: String(localized: "聊天日程提取"),
+            body: String(localized: "聊天日程提取时间到了。是否允许现在开始？1 分钟后将自动开始。")
+        )
+        let work = DispatchWorkItem { [weak self] in
+            Task { @MainActor in self?.resolveDailyInquiry(.start) }
+        }
+        dailyInquiryWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 60, execute: work)
+    }
+
+    func allowPendingDailySchedule() {
+        resolveDailyInquiry(.start)
+    }
+
+    func declinePendingDailySchedule() {
+        resolveDailyInquiry(.stop)
+    }
+
+    /// 15 分钟延迟按钮统一入口：有定时询问时先结束询问，再安排延迟。
+    func handleDelayNotificationAction() {
+        if dailyInquiryKey != nil {
+            resolveDailyInquiry(.delay)
+        } else {
+            scheduleDelayedExtraction()
+        }
+    }
+
+    private func resolveDailyInquiry(_ decision: DailyInquiryDecision) {
+        guard let key = dailyInquiryKey else { return }
+        dailyInquiryWorkItem?.cancel()
+        dailyInquiryWorkItem = nil
+        dailyInquiryKey = nil
+        AutomationNotifier.shared.dismissSchedulePermission()
+        defaults.set(key, forKey: "native_scheduleDailyLastDate")
+        switch decision {
+        case .start:
+            guard !isBusy else {
+                scheduleMessage = String(localized: "已有自动化正在运行，已跳过本次定时提取。")
+                return
+            }
+            _ = startScheduleExtraction(dailyKey: key, skipIdle: true)
+        case .stop:
+            scheduleMessage = ""
+        case .delay:
+            scheduleDelayedExtraction()
+        }
+    }
+
+    func scheduleDelayedExtraction() {
+        if dailyInquiryKey != nil {
+            dailyInquiryWorkItem?.cancel()
+            dailyInquiryWorkItem = nil
+            dailyInquiryKey = nil
+            AutomationNotifier.shared.dismissSchedulePermission()
+        }
+        delayedScheduleWorkItem?.cancel()
+        if scheduleRunning { cancelScheduleExtraction() }
+        clearScheduleDelay()
+        AutomationNotifier.shared.end()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.delayedScheduleWorkItem = nil
+            self.clearScheduleDelay()
+            _ = self.startScheduleExtraction(skipIdle: true)
+        }
+        delayedScheduleWorkItem = work
+        scheduleDelayedRunDate = Date().addingTimeInterval(15 * 60)
+        startScheduleDelayCountdown()
+        // Status lives in the monitor, not in the extraction page banner.
+        scheduleMessage = ""
+        DispatchQueue.main.asyncAfter(deadline: .now() + 15 * 60, execute: work)
+    }
+
+    private func startScheduleDelayCountdown() {
+        scheduleDelayTimer?.invalidate()
+        updateScheduleDelayCountdown()
+        let timer = Timer(timeInterval: 10, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.updateScheduleDelayCountdown() }
+        }
+        timer.tolerance = 2
+        RunLoop.main.add(timer, forMode: .common)
+        scheduleDelayTimer = timer
+    }
+
+    private func updateScheduleDelayCountdown() {
+        guard let target = scheduleDelayedRunDate else {
+            scheduleDelayTimer?.invalidate()
+            scheduleDelayTimer = nil
+            if scheduleDelayRemainingMinutes != 0 { scheduleDelayRemainingMinutes = 0 }
+            return
+        }
+        let minutes = max(0, Int(target.timeIntervalSinceNow / 60))
+        if scheduleDelayRemainingMinutes != minutes {
+            scheduleDelayRemainingMinutes = minutes
+        }
+    }
+
+    private func clearScheduleDelay() {
+        scheduleDelayTimer?.invalidate()
+        scheduleDelayTimer = nil
+        scheduleDelayedRunDate = nil
+        if scheduleDelayRemainingMinutes != 0 { scheduleDelayRemainingMinutes = 0 }
+    }
+
+    func cancelScheduleExtraction() {
+        guard scheduleRunning else { return }
+        scheduleCancelled = true
+        FrontGuard.shared.stop()
+        if let key = dailyRunKeyInProgress {
+            defaults.set(key, forKey: "native_scheduleDailyLastDate")
+            dailyRunKeyInProgress = nil
+        }
+        scheduleProcessBox.cancel()
+        scheduleRunning = false
+        progressFinishing = false
+        progressFinishStartedAt = nil
+        stopProgressMonitor()
+        schedulePhase = .idle
+        clearScheduleDelay()
+        // Stopping is shown in the monitor only; no "已停止" label.
+        scheduleMessage = ""
+        CacheCleaner.cleanupAfterAutomation()
+        AutomationNotifier.shared.end()
+        reloadScheduleReport()
+    }
+
+    /// 结束/停止无人值守后，只有当聊天软件还占着前台时才切回用户原来的 App。
+    /// 这样不会在用户已经切到别处时再抢一次焦点。
+    private func restoreScheduleFrontmost() {
+        guard let resume = scheduleResumeApplication else { return }
+        scheduleResumeApplication = nil
+        // 用本次运行开始时的快照，运行中再改「无人值守」不会影响收尾判断。
+        guard scheduleRunUnattended else { return }
+        let chatBundleIDs: Set<String> = ["com.tencent.xinWeChat", "com.tencent.qq", "com.tencent.WeWorkMac"]
+        guard let current = NSWorkspace.shared.frontmostApplication,
+              let bundleID = current.bundleIdentifier,
+              chatBundleIDs.contains(bundleID) else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+            resume.activate(options: [.activateAllWindows])
+        }
+    }
+
+    func stopEverything() {
+        if isRunning { stop() }
+        if scheduleRunning { cancelScheduleExtraction() }
+        if courseImportRunning { cancelCourseImport() }
+        if discoveryRunning { cancelDiscovery() }
+        delayedScheduleWorkItem?.cancel()
+        delayedScheduleWorkItem = nil
+        clearScheduleDelay()
+        AutomationNotifier.shared.end()
+    }
+
+    func startCourseImport() {
+        guard !isBusy else {
+            courseImportMessage = String(localized: "已有自动化正在运行，请先停止。")
+            return
+        }
+        guard courseImportScheduleEnabled || courseImportExamEnabled else {
+            courseImportMessage = String(localized: "请至少开启“录入课表”或“录入考试”。")
+            return
+        }
+        let fm = FileManager.default
+        guard let script = PythonRuntime.script("course_importer.py", in: "CourseImport") else {
+            courseImportMessage = String(localized: "找不到课程录入脚本。")
+            return
+        }
+        let resultPath = NSTemporaryDirectory() + "al_course_import_result.json"
+        let doSchedule = courseImportScheduleEnabled
+        let doExam = courseImportExamEnabled
+        let configuredURL = courseImportURL
+        let cookieHeader = courseImportCookieHeader
+        let scope = courseImportScope.rawValue
+        courseImportRunScope = courseImportScope
+        courseImportRunScheduleEnabled = doSchedule
+        courseImportRunExamEnabled = doExam
+        try? fm.removeItem(atPath: resultPath)
+        captureCourseWindowState()
+        courseImportRunning = true
+        progressFinishing = false
+        progressFinishStartedAt = nil
+        courseImportCancelled = false
+        courseImportPhase = "fetch"
+        courseImportStageStartedAt = Date()
+        let courseProgressPath = NSTemporaryDirectory() + "al_course_import_progress.json"
+        try? FileManager.default.removeItem(atPath: courseProgressPath)
+        courseImportMessage = String(format: String(localized: "正在查询%@…"), courseImportContentSummary)
+        logEvent(String(localized: "课程录入开始"))
+        let box = courseImportProcessBox
+        box.reset()
+        startCourseImportProgressMonitor(path: courseProgressPath)
+        DispatchQueue.global(qos: .userInitiated).async {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: PythonRuntime.executable)
+            // 学年、学期和开学周由脚本按当前日期推导，或由用户通过环境变量覆盖。
+            var arguments = [script.path, "--result", resultPath, "--scope", scope, "--progress", courseProgressPath]
+            if !doSchedule { arguments.append("--no-schedule") }
+            if !doExam { arguments.append("--no-exam") }
+            p.arguments = arguments
+            var env = ProcessInfo.processInfo.environment
+            env["AL_COURSE_URL"] = configuredURL
+            env["AL_COURSE_COOKIES"] = cookieHeader
+            p.environment = env
+            guard box.begin(p) else { return }
+            let pipe = Pipe(); p.standardOutput = pipe; p.standardError = pipe
+            do {
+                try p.run(); p.waitUntilExit(); box.finish(p)
+                let out = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+                let data = try? Data(contentsOf: URL(fileURLWithPath: resultPath))
+                let result = data.flatMap { try? JSONDecoder().decode(CourseImportResult.self, from: $0) }
+                DispatchQueue.main.async {
+                    if self.courseImportCancelled {
+                        self.courseImportRunning = false
+                        self.stopCourseImportProgressMonitor()
+                        self.restoreCourseWindowState()
+                        return
+                    }
+                    self.beginProgressFinish {
+                    self.courseImportRunning = false
+                    self.stopCourseImportProgressMonitor()
+                    self.restoreCourseWindowState()
+                    if let result {
+                        self.courseImportMessage = ""
+                        self.logEvent(result.ok
+                            ? String(format: String(localized: "课程录入完成：课程新增 %lld 项，跳过 %lld 项，考试新增 %lld 项"), result.course_added, result.course_skipped, result.exam_added)
+                            : String(format: String(localized: "课程录入失败：%@"), result.message))
+                        AutomationNotifier.shared.showCourseImportCompletion(result)
+                    } else {
+                        self.courseImportMessage = String(format: String(localized: "失败：%@"), String(out.suffix(300)))
+                        self.logEvent(String(format: String(localized: "课程录入失败：%@"), String(out.suffix(300))))
+                        AutomationNotifier.shared.showCourseImportFailure(String(out.suffix(300)))
+                    }
+                    try? FileManager.default.removeItem(atPath: resultPath)
+                    }
+                }
+            } catch {
+                box.finish(p)
+                DispatchQueue.main.async {
+                    if self.courseImportCancelled {
+                        self.courseImportRunning = false
+                        self.stopCourseImportProgressMonitor()
+                        self.restoreCourseWindowState()
+                        return
+                    }
+                    self.beginProgressFinish {
+                    self.courseImportRunning = false
+                    self.stopCourseImportProgressMonitor()
+                    self.restoreCourseWindowState()
+                    self.courseImportMessage = String(format: String(localized: "失败：%@"), error.localizedDescription)
+                    self.logEvent(String(format: String(localized: "课程录入失败：%@"), error.localizedDescription))
+                    AutomationNotifier.shared.showCourseImportFailure(error.localizedDescription)
+                    }
+                }
+            }
+        }
+    }
+
+    /// 教务系统也只能通过登录窗口登录；关闭窗口时把 Cookie 会话交给课程录入脚本。
+    func openCourseImportLoginWindow() {
+        guard !courseImportURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            alertMessage = String(localized: "请先在设置里填写你所在学校的课表页面网址。")
+            return
+        }
+        guard let url = URL(string: courseImportURL),
+              url.scheme == "http" || url.scheme == "https" else {
+            alertMessage = String(localized: "课表网址无效。")
+            return
+        }
+        EmbeddedLoginWindow.presentCourseImport(url: url) { [weak self] cookies in
+            guard let self else { return }
+            let host = url.host ?? ""
+            let relevant = cookies.filter { cookie in
+                let domain = cookie.domain.hasPrefix(".") ? String(cookie.domain.dropFirst()) : cookie.domain
+                guard !domain.isEmpty else { return false }
+                return host == domain
+                    || host.hasSuffix("." + domain)
+            }
+            let header = relevant.map { "\($0.name)=\($0.value)" }.joined(separator: "; ")
+            guard !header.isEmpty else {
+                self.courseImportLoggedIn = false
+                self.alertMessage = String(localized: "登录窗口已关闭，但没有拿到教务系统会话，请重新打开并完成登录。")
+                return
+            }
+            self.courseImportCookieHeader = header
+            _ = CourseImportSessionKeychain.save(header)
+            self.courseImportLoggedIn = true
+            AutomationNotifier.shared.showNotice(title: String(localized: "教务系统"), body: String(localized: "登录会话已保存，可以运行课程录入了。"))
+        }
+    }
+
+    func clearCourseImportSession() {
+        courseImportCookieHeader = ""
+        courseImportLoggedIn = false
+        CourseImportSessionKeychain.delete()
+    }
+
+    func cancelCourseImport() {
+        guard courseImportRunning else { return }
+        courseImportCancelled = true
+        courseImportProcessBox.cancel()
+        courseImportRunning = false
+        progressFinishing = false
+        progressFinishStartedAt = nil
+        stopCourseImportProgressMonitor()
+        courseImportMessage = String(localized: "已停止。")
+        restoreCourseWindowState()
+    }
+
+    @discardableResult
+    func startScheduleExtraction(dailyKey: String? = nil, skipIdle: Bool = false) -> Bool {
+        if skipIdle {
+            delayedScheduleWorkItem?.cancel()
+            delayedScheduleWorkItem = nil
+            clearScheduleDelay()
+        }
+        guard !isRunning else {
+            scheduleMessage = String(localized: "已有课程自动化正在运行，请先停止。")
+            return false
+        }
+        guard !scheduleRunning else { return false }
+        if scheduleExtractChats && !scheduleOrganizeRecords {
+            scheduleOrganizeRecords = true
+        }
+        if scheduleExtractChats && !AccessibilityPermission.trusted {
+            AccessibilityPermission.request()
+            alertMessage = String(localized: "聊天提取需要辅助功能权限。请在“系统设置 → 隐私与安全性 → 辅助功能”中勾选“自动化指令”，然后重新运行。")
+            return false
+        }
+        guard scheduleExtractChats || scheduleOrganizeRecords else {
+            scheduleMessage = String(localized: "请至少选择一个步骤。")
+            return false
+        }
+        if scheduleExtractChats && selectedChatApps.isEmpty {
+            scheduleMessage = String(localized: "请至少选择一个要提取的聊天软件。")
+            return false
+        }
+        scheduleResumeApplication = NSWorkspace.shared.frontmostApplication
+        let fm = FileManager.default
+        let stamp = DateFormatter(); stamp.dateFormat = "yyyy-MM-dd_HHmmss"
+        let logRoot = AppPaths.dataDirectory + "/chatlogs"
+        try? fm.createDirectory(atPath: logRoot, withIntermediateDirectories: true)
+        if scheduleExtractChats {
+            clearOldChatLogs()
+        }
+        let runDir = logRoot + "/" + stamp.string(from: Date())
+        let exportScript = PythonRuntime.script("export_chats.py", in: "Schedule")
+        let agentScript = PythonRuntime.script("schedule_agent.py", in: "Schedule")
+        let doExtract = scheduleExtractChats
+        let doOrganize = scheduleOrganizeRecords
+        let unattended = doExtract && scheduleUnattended
+        let operation = unattended
+            ? String(localized: "正在后台提取聊天记录")
+            : (doExtract ? String(localized: "正在提取聊天记录") : String(localized: "正在整理和更新日程"))
+        dailyRunKeyInProgress = dailyKey
+        // 无人值守不再要求电脑连续空闲 1 分钟；后台驱动会在检测到前台操作时自动让出。
+        let needsIdleWait = !unattended && !skipIdle && doExtract && IdleMonitor.seconds() < uiIdleThreshold
+        scheduleProcessBox.reset()
+        let processBox = scheduleProcessBox
+        scheduleRunExtractChats = doExtract
+        scheduleRunOrganizeRecords = doOrganize
+        scheduleRunUnattended = unattended
+        // 无人值守：聊天 App 自己抢前台时（微信加载服务号网页等），
+        // 由前台守卫立刻把焦点还给用户原来的 App。
+        if unattended {
+            FrontGuard.shared.start(keeper: scheduleResumeApplication)
+        } else {
+            FrontGuard.shared.stop()
+        }
+        scheduleRunApps = selectedChatApps
+        scheduleCancelled = false
+        scheduleRunning = true
+        progressFinishing = false
+        progressFinishStartedAt = nil
+        schedulePhase = needsIdleWait ? .waitingForIdle : (doExtract ? .extracting : .organizing)
+        scheduleStageIndex = doExtract ? 0 : max(0, selectedChatApps.count)
+        scheduleStageStartedAt = Date()
+        progressClock = Date()
+        AutomationNotifier.shared.begin(name: String(localized: "聊天日程提取"), body: needsIdleWait ? String(localized: "正在等待电脑空闲 1 分钟后开始提取聊天记录。") : operation, allowDelay: dailyKey != nil)
+        // Status is rendered by the monitor; keep the banner for errors only.
+        scheduleMessage = ""
+        let skipChatKeywords = chatFilterKeywords
+        let selectedApps = selectedChatApps
+        let loginTimeout = chatLoginTimeout
+        let progressPath = runDir + "/.schedule_progress.json"
+        try? FileManager.default.createDirectory(atPath: runDir, withIntermediateDirectories: true)
+        try? "{\"state\":\"starting\",\"app\":\"\",\"chat\":\"\"}".data(using: .utf8)?.write(to: URL(fileURLWithPath: progressPath))
+        startProgressMonitor(path: progressPath)
+        DispatchQueue.global(qos: .userInitiated).async {
+            func run(_ exe: String, _ args: [String]) -> (Int32, String) {
+                let p = Process(); p.executableURL = URL(fileURLWithPath: exe); p.arguments = args
+                guard processBox.begin(p) else { return (-2, "cancelled") }
+                let pipe = Pipe(); p.standardOutput = pipe; p.standardError = pipe
+                do {
+                    try p.run(); p.waitUntilExit()
+                    processBox.finish(p)
+                    return (p.terminationStatus, String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? "")
+                } catch {
+                    processBox.finish(p)
+                    return (-1, error.localizedDescription)
+                }
+            }
+            var outDir = ""
+            var err = ""
+            var loginFailures: [String] = []
+            var extractedChats = 0
+            if doExtract && needsIdleWait {
+                while IdleMonitor.seconds() < uiIdleThreshold {
+                    if processBox.isCancelled { err = "cancelled"; break }
+                    Thread.sleep(forTimeInterval: 2.0)
+                }
+                if err.isEmpty {
+                    DispatchQueue.main.async {
+                        self.schedulePhase = .extracting
+                        self.scheduleStageIndex = 0
+                        self.scheduleStageStartedAt = Date()
+                        AutomationNotifier.shared.begin(name: String(localized: "聊天日程提取"), body: operation, allowDelay: dailyKey != nil)
+                    }
+                }
+            }
+            if let dailyKey, err.isEmpty {
+                UserDefaults.standard.set(dailyKey, forKey: "native_scheduleDailyLastDate")
+            }
+            if doExtract && err.isEmpty {
+                if let script = exportScript {
+                    var args = [script.path, "--apps", selectedApps.joined(separator: ","), "--out", runDir, "--max-chats", "60", "--max-scrolls", "40", "--max-pages", "12", "--skip-keywords", skipChatKeywords, "--login-timeout", String(loginTimeout), "--progress", progressPath]
+                    if unattended { args.append("--unattended") }
+                    let r = run(PythonRuntime.executable, args)
+                    outDir = runDir
+                    if r.0 != 0 { err = r.1 }
+                    // The export script keeps going when one app is logged out,
+                    // so the per-app result has to come from its report.
+                    let reportURL = URL(fileURLWithPath: runDir + "/export_report.json")
+                    if let data = try? Data(contentsOf: reportURL),
+                       let report = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                        loginFailures = report["login_failures"] as? [String] ?? []
+                        if let apps = report["apps"] as? [String: Any] {
+                            for value in apps.values {
+                                if let app = value as? [String: Any],
+                                   let chats = app["chats"] as? [Any] {
+                                    extractedChats += chats.count
+                                }
+                            }
+                        }
+                    }
+                } else { err = String(localized: "找不到聊天导出脚本") }
+            }
+            if doOrganize && err.isEmpty {
+                DispatchQueue.main.async {
+                    self.schedulePhase = .organizing
+                    self.scheduleStageIndex = self.scheduleRunExtractChats ? self.scheduleRunApps.count : 0
+                    self.scheduleStageStartedAt = Date()
+                    self.scheduleMessage = ""
+                    AutomationNotifier.shared.begin(name: String(localized: "聊天日程提取"), body: String(localized: "正在整理和更新日程"), allowDelay: dailyKey != nil)
+                }
+                if let script = agentScript {
+                    var args = [script.path]
+                    if !outDir.isEmpty { args += ["--logs", outDir] }
+                    if !doExtract { args.append("--organize-only") }
+                    let r = run(PythonRuntime.executable, args)
+                    if r.0 != 0 { err = r.1 }
+                } else { err = String(localized: "找不到日程提取脚本") }
+            }
+            DispatchQueue.main.async {
+                self.beginProgressFinish {
+                    self.scheduleRunning = false
+                self.stopProgressMonitor()
+                self.dailyRunKeyInProgress = nil
+                self.schedulePhase = .idle
+                self.reloadScheduleReport()
+                self.reloadUpcomingExams()
+                let wasCancelled = self.scheduleCancelled
+                FrontGuard.shared.stop()
+                self.restoreScheduleFrontmost()
+                if wasCancelled {
+                    self.scheduleCancelled = false
+                    self.scheduleMessage = ""
+                } else {
+                    self.scheduleMessage = (err.isEmpty || err == "cancelled") ? "" : String(format: String(localized: "处理失败：%@"), String(err.suffix(300)))
+                }
+                let failures = loginFailures
+                AutomationNotifier.shared.end()
+                if !failures.isEmpty {
+                    AutomationNotifier.shared.showChatLoginFailed(apps: failures, seconds: loginTimeout)
+                }
+                if !wasCancelled && err.isEmpty && (failures.isEmpty || extractedChats > 0) {
+                    let report = self.scheduleReport
+                    AutomationNotifier.shared.showScheduleCompletion(
+                        created: report?.created.count ?? 0,
+                        pending: report?.pending.count ?? 0,
+                        voluntary: self.scheduleVoluntaryEntries.count
+                    )
+                }
+                }
+            }
+        }
+        return true
+    }
+
+    func saveDeepSeekKey() {
+        let key = deepSeekKeyDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty else {
+            alertMessage = String(localized: "请输入 DeepSeek API key。")
+            return
+        }
+        if KeychainStore.save(key) {
+            hasDeepSeekKey = true
+            defaults.set(true, forKey: "native_hasDeepSeekKey")
+            deepSeekKeyDraft = ""
+            aiTestMessage = String(localized: "已保存到本机钥匙串。")
+            refreshAIStats()
+        } else {
+            aiTestMessage = String(localized: "保存失败，请重试。")
+        }
+    }
+
+    func removeDeepSeekKey() {
+        KeychainStore.delete()
+        hasDeepSeekKey = false
+        defaults.set(false, forKey: "native_hasDeepSeekKey")
+        deepSeekKeyDraft = ""
+        aiTestMessage = String(localized: "已移除本机保存的 key。")
+        aiBalance = nil
+        aiStatsError = ""
+        aiStatsRefreshedAt = nil
+        aiStatsLoading = false
+    }
+
+    func testDeepSeekKey() {
+        let key = (deepSeekKeyDraft.isEmpty ? KeychainStore.read() : deepSeekKeyDraft) ?? ""
+        guard !key.isEmpty else {
+            aiTestMessage = String(localized: "请先输入 API key。")
+            return
+        }
+        aiTesting = true
+        aiTestMessage = String(localized: "正在连接 DeepSeek…")
+        var request = URLRequest(url: URL(string: "https://api.deepseek.com/chat/completions")!)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 20
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        let body: [String: Any] = [
+            "model": "deepseek-chat",
+            "messages": [["role": "user", "content": "只回复 OK"]],
+            "max_tokens": 5,
+            "temperature": 0
+        ]
+        request.httpBody = try? JSONSerialization.data(withJSONObject: body)
+        URLSession.shared.dataTask(with: request) { [weak self] data, response, error in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.aiTesting = false
+                if let error {
+                    self.aiTestMessage = String(format: String(localized: "连接失败：%@"), error.localizedDescription)
+                    return
+                }
+                let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+                if code == 200, let data,
+                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                    if let usage = obj["usage"] as? [String: Any] {
+                        AIUsageLedger.record(source: "test",
+                                             model: obj["model"] as? String ?? "deepseek-chat",
+                                             usage: usage)
+                        self.aiUsage = AIUsageLedger.today()
+                    }
+                    if obj["choices"] != nil {
+                        self.hasDeepSeekKey = true
+                        self.aiTestMessage = String(localized: "连接成功，key 可用。")
+                    } else {
+                        self.aiTestMessage = String(localized: "DeepSeek 返回格式无法解析。")
+                    }
+                } else {
+                    let msg = data.flatMap { String(data: $0, encoding: .utf8) }?.prefix(200) ?? ""
+                    self.aiTestMessage = String(format: String(localized: "DeepSeek 返回 %lld。%@"), code, String(msg))
+                }
+            }
+        }.resume()
+    }
+
+    /// 打开 DeepSeek 官方充值页，使用当前默认浏览器。
+    func openDeepSeekTopUp() {
+        guard let url = URL(string: "https://platform.deepseek.com/top_up") else { return }
+        NSWorkspace.shared.open(url)
+    }
+
+    /// 汇总本机今日用量，并向 DeepSeek 查询账户余额。
+    func refreshAIStats() {
+        aiUsage = AIUsageLedger.today()
+        guard let key = KeychainStore.read(), !key.isEmpty else {
+            aiBalance = nil
+            aiStatsError = ""
+            return
+        }
+        guard !aiStatsLoading else { return }
+        guard let url = URL(string: "https://api.deepseek.com/user/balance") else { return }
+        aiStatsLoading = true
+        aiStatsError = ""
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.timeoutInterval = 15
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        URLSession.shared.dataTask(with: request) { [weak self] data, response, error in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.aiStatsLoading = false
+                guard self.hasDeepSeekKey else { return }
+                self.aiUsage = AIUsageLedger.today()
+                if let error {
+                    self.aiStatsError = String(format: String(localized: "余额获取失败：%@"), error.localizedDescription)
+                    return
+                }
+                let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+                guard code == 200, let data,
+                      let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                    let msg = data.flatMap { String(data: $0, encoding: .utf8) }?.prefix(120) ?? ""
+                    if code == 401 {
+                        self.aiStatsError = String(localized: "API key 无效或已过期，无法查询余额。")
+                    } else {
+                        self.aiStatsError = String(format: String(localized: "余额获取失败：HTTP %lld。%@"), code, String(msg))
+                    }
+                    return
+                }
+                let raw = root["balance_infos"] as? [[String: Any]] ?? []
+                let entries: [AIBalanceEntry] = raw.compactMap { item in
+                    guard let currency = item["currency"] as? String, !currency.isEmpty else { return nil }
+                    func text(_ field: String) -> String {
+                        if let s = item[field] as? String { return s }
+                        if let n = item[field] as? NSNumber { return n.stringValue }
+                        return "0.00"
+                    }
+                    return AIBalanceEntry(currency: currency,
+                                          total: text("total_balance"),
+                                          granted: text("granted_balance"),
+                                          toppedUp: text("topped_up_balance"))
+                }
+                guard !entries.isEmpty else {
+                    self.aiStatsError = String(localized: "余额接口没有返回币种信息。")
+                    return
+                }
+                let available: Bool
+                if let flag = root["is_available"] as? Bool {
+                    available = flag
+                } else if let flag = root["is_available"] as? NSNumber {
+                    available = flag.boolValue
+                } else {
+                    available = true
+                }
+                self.aiBalance = AIBalanceSnapshot(available: available, entries: entries, fetchedAt: Date())
+                self.aiStatsRefreshedAt = Date()
+                self.aiStatsError = ""
+            }
+        }.resume()
+    }
+
+    func clearCaches() {
+        let result = CacheCleaner.clear()
+        if result.count == 0 {
+            cacheMessage = String(localized: "没有发现可清理的缓存。")
+        } else {
+            let size = ByteCountFormatter.string(fromByteCount: result.bytes, countStyle: .file)
+            cacheMessage = String(format: String(localized: "已清理 %lld 项缓存，释放 %@。"), result.count, size)
+        }
+        refreshStatus()
+    }
+
+    private func save(_ value: Any, _ key: String) { defaults.set(value, forKey: key) }
+
+    private func saveCourses() {
+        if let data = try? JSONEncoder().encode(customCourses) {
+            defaults.set(data, forKey: "native_customCourses")
+        }
+    }
+}

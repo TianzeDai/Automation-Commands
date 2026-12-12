@@ -1,0 +1,260 @@
+#!/usr/bin/env python3
+"""无人值守：后台窗口发现、焦点借用与用户优先暂停。"""
+import datetime as dt
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+SCRIPTS = Path(__file__).resolve().parents[1] / 'Scripts'
+for _script_dir in ('Shared', 'Schedule'):
+    sys.path.insert(0, str(SCRIPTS / _script_dir))
+
+import export_chats  # noqa: E402
+
+
+class UnattendedTest(unittest.TestCase):
+    def setUp(self):
+        self._saved = {
+            'unattended': export_chats.UNATTENDED,
+            'winlist': export_chats.uia.winlist,
+            'idle': export_chats.uia.idle_seconds,
+            'capture': export_chats.uia.capture,
+            'frontmost': export_chats.uia.frontmost,
+            'activate_owner': export_chats.uia.activate_owner,
+            'click': export_chats.uia.click,
+            'ocr': export_chats.uia.ocr,
+            'uia_focus': export_chats.uia.focus,
+            'open_background': export_chats.uia.open_background,
+            'focus_app': export_chats.focus_app,
+            'click_login_button': export_chats.click_login_button,
+            'find_login_window': export_chats.find_login_window,
+            'wait_for_login': export_chats.wait_for_login,
+            'background_window': export_chats.background_window,
+            'begin_focus': export_chats.begin_focus,
+            'wait_until_user_idle': export_chats.wait_until_user_idle,
+            'sleep': export_chats.time.sleep,
+            'bg_available': export_chats.uia.bg_available,
+            'bg_begin': export_chats.uia.bg_begin,
+            'bg_click': export_chats.uia.bg_click,
+            'bg_end': export_chats.uia.bg_end,
+            'save_chat_active': export_chats._save_chat_active,
+            'app_state': export_chats.uia.app_state,
+            'show_app': export_chats.uia.show_app,
+            'hide_app': export_chats.uia.hide_app,
+        }
+        export_chats.uia.app_state = lambda app: 'visible'
+        export_chats.UNATTENDED = True
+
+    def tearDown(self):
+        export_chats.UNATTENDED = self._saved['unattended']
+        export_chats.uia.winlist = self._saved['winlist']
+        export_chats.uia.idle_seconds = self._saved['idle']
+        export_chats.uia.capture = self._saved['capture']
+        export_chats.uia.frontmost = self._saved['frontmost']
+        export_chats.uia.activate_owner = self._saved['activate_owner']
+        export_chats.uia.click = self._saved['click']
+        export_chats.uia.ocr = self._saved['ocr']
+        export_chats.uia.focus = self._saved['uia_focus']
+        export_chats.uia.open_background = self._saved['open_background']
+        export_chats.focus_app = self._saved['focus_app']
+        export_chats.click_login_button = self._saved['click_login_button']
+        export_chats.find_login_window = self._saved['find_login_window']
+        export_chats.wait_for_login = self._saved['wait_for_login']
+        export_chats.background_window = self._saved['background_window']
+        export_chats.begin_focus = self._saved['begin_focus']
+        export_chats.wait_until_user_idle = self._saved['wait_until_user_idle']
+        export_chats.time.sleep = self._saved['sleep']
+        export_chats.uia.bg_available = self._saved['bg_available']
+        export_chats.uia.bg_begin = self._saved['bg_begin']
+        export_chats.uia.bg_click = self._saved['bg_click']
+        export_chats.uia.bg_end = self._saved['bg_end']
+        export_chats._save_chat_active = self._saved['save_chat_active']
+        export_chats.uia.app_state = self._saved['app_state']
+        export_chats.uia.show_app = self._saved['show_app']
+        export_chats.uia.hide_app = self._saved['hide_app']
+
+    def test_background_window_accepts_offscreen_window(self):
+        export_chats.uia.winlist = lambda: {'windows': [
+            {'owner': '微信', 'onscreen': False, 'w': 1287, 'h': 820, 'x': 1600, 'y': 50, 'id': 9},
+            {'owner': '微信', 'onscreen': True, 'w': 30, 'h': 30, 'x': 0, 'y': 0, 'id': 10},
+            {'owner': 'QQ', 'onscreen': True, 'w': 900, 'h': 700, 'x': 0, 'y': 0, 'id': 11},
+        ]}
+        self.assertEqual(export_chats.background_window('wechat')['id'], 9)
+
+    def test_begin_focus_never_activates_in_unattended_mode(self):
+        export_chats.wait_until_user_idle = lambda threshold=2.0, limit=600: True
+        export_chats.uia.focus = lambda app: (_ for _ in ()).throw(AssertionError('must not focus'))
+        allowed, previous = export_chats.begin_focus('wechat')
+        self.assertFalse(allowed)
+        self.assertEqual(previous, '')
+
+    def test_save_chat_skips_without_background_transport(self):
+        export_chats.begin_focus = lambda app_key: (False, '')
+        export_chats.uia.bg_available = lambda: False
+        result = export_chats.save_chat(
+            'wechat', 1, {'name': '测试群', 'time': dt.datetime(2026, 12, 11, 12, 0), 'y': 10, 'x': 10},
+            1, {'w': 800, 'h': 600, 'x': 0, 'y': 0}, Path(tempfile.mkdtemp()),
+            dt.datetime(2026, 12, 10, 12, 0), 1)
+        self.assertIn('无人值守需要后台点击组件', result['error'])
+
+    def test_large_chat_window_with_login_words_is_not_a_login_panel(self):
+        data = {'width': 2574, 'height': 1640, 'lines': [
+            {'text': '微信团队', 'x': 100, 'y': 100, 'w': 100, 'h': 30},
+            {'text': '登录操作', 'x': 100, 'y': 140, 'w': 100, 'h': 30},
+            {'text': '通讯录', 'x': 20, 'y': 200, 'w': 80, 'h': 30}]}
+        win = {'w': 1287, 'h': 820}
+        self.assertFalse(export_chats.is_login_panel('wechat', data, win))
+
+    def test_narrow_login_panel_without_chat_chrome_is_detected(self):
+        data = {'width': 560, 'height': 760, 'lines': [
+            {'text': '扫码登录', 'x': 100, 'y': 300, 'w': 120, 'h': 30}]}
+        win = {'w': 280, 'h': 380}
+        self.assertTrue(export_chats.is_login_panel('wechat', data, win))
+
+    def test_narrow_chat_window_with_chrome_is_not_a_login_panel(self):
+        data = {'width': 1000, 'height': 1000, 'lines': [
+            {'text': '通讯录', 'x': 20, 'y': 200, 'w': 80, 'h': 30},
+            {'text': '重新登录', 'x': 300, 'y': 500, 'w': 100, 'h': 30}]}
+        win = {'w': 500, 'h': 500}
+        self.assertFalse(export_chats.is_login_panel('wechat', data, win))
+
+    def test_wait_for_login_never_focuses_in_unattended_mode(self):
+        export_chats.uia.winlist = lambda: {'windows': [], 'frontmost': 'Safari'}
+        export_chats.uia.focus = lambda app: (_ for _ in ()).throw(AssertionError('must not focus'))
+        export_chats.uia.click = lambda *a, **k: (_ for _ in ()).throw(AssertionError('must not click globally'))
+        export_chats.uia.open_background = lambda app: (_ for _ in ()).throw(AssertionError('must not launch'))
+        export_chats.time.sleep = lambda seconds: None
+        win, reason = export_chats.wait_for_login('wechat', 0.01, Path(tempfile.mkdtemp()))
+        self.assertIsNone(win)
+        self.assertEqual(reason, 'window-missing')
+
+    def test_login_button_is_never_clicked_in_unattended_mode(self):
+        export_chats.uia.click = lambda *a, **k: (_ for _ in ()).throw(AssertionError('must not click login'))
+        export_chats.uia.bg_click = lambda *a, **k: (_ for _ in ()).throw(AssertionError('must not click login'))
+        win = {'owner': '微信', 'pid': 42, 'id': 7, 'x': 100, 'y': 100, 'w': 280, 'h': 380}
+        data = {'width': 560, 'height': 760, 'lines': [
+            {'text': '登录', 'x': 120, 'y': 620, 'w': 80, 'h': 40}]}
+        self.assertFalse(export_chats.click_login_button(data, win))
+
+    def test_wait_for_login_reads_panel_without_clicking_in_unattended_mode(self):
+        panel = {'owner': '微信', 'pid': 42, 'id': 7, 'x': 100, 'y': 100, 'w': 280, 'h': 380, 'onscreen': False}
+        export_chats.background_window = lambda key: None
+        export_chats.find_login_window = lambda key, owner, onscreen_only=True: panel
+        export_chats.uia.capture = lambda *a, **k: True
+        export_chats.uia.ocr = lambda path: {'width': 560, 'height': 760, 'lines': [
+            {'text': '扫码登录', 'x': 120, 'y': 200, 'w': 160, 'h': 40}]}
+        export_chats.uia.click = lambda *a, **k: (_ for _ in ()).throw(AssertionError('must not click login'))
+        export_chats.time.sleep = lambda seconds: None
+        win, reason = export_chats.wait_for_login('wechat', 0.01, Path(tempfile.mkdtemp()))
+        self.assertIsNone(win)
+        self.assertIn(reason, ('login-timeout', 'window-missing'))
+
+    def test_save_chat_prefers_background_transport(self):
+        calls = []
+        export_chats.uia.bg_available = lambda: True
+        export_chats.uia.bg_begin = lambda pid, wid, frame: calls.append(('begin', pid))
+        export_chats.uia.bg_click = lambda *a, **k: calls.append(('click',))
+        export_chats.uia.bg_end = lambda pid, wid, frame: calls.append(('end', pid))
+        export_chats.begin_focus = lambda app_key: (_ for _ in ()).throw(AssertionError('must not borrow focus'))
+        export_chats._save_chat_active = lambda *a, **k: {'background': k.get('background', False)}
+        win = {'pid': 49802, 'x': 183, 'y': 33, 'w': 1287, 'h': 820, 'scale': 2.0}
+        result = export_chats.save_chat(
+            'wechat', 1, {'name': '测试群', 'time': dt.datetime(2026, 12, 11, 12, 0), 'y': 10, 'x': 10},
+            39340, win, Path(tempfile.mkdtemp()), dt.datetime(2026, 12, 10, 12, 0), 1)
+        self.assertTrue(result['background'])
+        self.assertEqual([c[0] for c in calls], ['begin', 'end'])
+
+    def test_end_focus_never_activates_in_unattended_mode(self):
+        calls = []
+        export_chats.uia.activate_owner = lambda owner: calls.append(owner)
+        export_chats.time.sleep = lambda seconds: None
+        export_chats.end_focus('Safari')
+        self.assertEqual(calls, [])
+
+    def test_end_focus_returns_to_previous_owner_outside_unattended(self):
+        calls = []
+        export_chats.UNATTENDED = False
+        export_chats.uia.activate_owner = lambda owner: calls.append(owner)
+        export_chats.time.sleep = lambda seconds: None
+        export_chats.end_focus('Safari')
+        self.assertEqual(calls, ['Safari'])
+
+    def test_export_app_launches_closed_chat_app_in_background(self):
+        launched = []
+        export_chats.background_window = lambda key: None
+        export_chats.uia.open_background = lambda app: launched.append(app)
+        export_chats.uia.frontmost = lambda: 'Safari'
+        export_chats.uia.focus = lambda app: (_ for _ in ()).throw(AssertionError('must not focus'))
+        export_chats.wait_for_login = lambda key, timeout, outdir: (None, 'window-missing')
+        export_chats.time.sleep = lambda seconds: None
+        result = export_chats.export_app(
+            'wechat', Path(tempfile.mkdtemp()), dt.datetime(2026, 12, 11, 12, 0),
+            dt.datetime(2026, 12, 10, 12, 0), 1, 1, True, 1, 1)
+        self.assertEqual(launched, ['wechat'])
+        self.assertIn('未找到微信窗口', result['error'])
+
+    def test_export_app_does_not_activate_in_unattended_mode(self):
+        export_chats.background_window = lambda key: {
+            'owner': '微信', 'onscreen': False, 'w': 600, 'h': 400, 'x': 0, 'y': 0, 'id': 7}
+        export_chats.uia.capture = lambda *a, **k: False
+        export_chats.uia.frontmost = lambda: 'Safari'
+        export_chats.uia.activate_owner = lambda owner: None
+        export_chats.focus_app = lambda key: (_ for _ in ()).throw(AssertionError('must not focus'))
+        export_chats.wait_for_login = lambda key, timeout, outdir: (None, 'window-missing')
+        export_chats.time.sleep = lambda seconds: None
+        result = export_chats.export_app(
+            'wechat', Path(tempfile.mkdtemp()), dt.datetime(2026, 12, 11, 12, 0),
+            dt.datetime(2026, 12, 10, 12, 0), 1, 1, True, 1, 1)
+        self.assertIn('未找到微信窗口', result['error'])
+
+
+    def test_export_app_tucks_away_an_app_it_had_to_launch(self):
+        calls = []
+        export_chats.uia.app_state = lambda app: 'not-running'
+        export_chats.uia.hide_app = lambda app: calls.append(('hide', app)) or True
+        export_chats.background_window = lambda key: None
+        export_chats.uia.open_background = lambda app: calls.append(('open', app))
+        export_chats.uia.frontmost = lambda: 'Safari'
+        export_chats.wait_for_login = lambda key, timeout, outdir: (None, 'window-missing')
+        export_chats.time.sleep = lambda seconds: None
+        export_chats.export_app(
+            'wechat', Path(tempfile.mkdtemp()), dt.datetime(2026, 12, 11, 12, 0),
+            dt.datetime(2026, 12, 10, 12, 0), 1, 1, False, 1, 1)
+        self.assertEqual(calls, [('open', 'wechat'), ('hide', 'wechat')])
+
+    def test_export_app_leaves_a_visible_app_alone(self):
+        calls = []
+        export_chats.uia.app_state = lambda app: 'visible'
+        export_chats.uia.hide_app = lambda app: calls.append(('hide', app)) or True
+        export_chats.uia.show_app = lambda app: calls.append(('show', app))
+        export_chats.background_window = lambda key: {
+            'owner': '微信', 'onscreen': True, 'w': 600, 'h': 400, 'x': 0, 'y': 0, 'id': 7}
+        export_chats.uia.capture = lambda *a, **k: False
+        export_chats.uia.frontmost = lambda: 'Safari'
+        export_chats.wait_for_login = lambda key, timeout, outdir: (None, 'window-missing')
+        export_chats.time.sleep = lambda seconds: None
+        export_chats.export_app(
+            'wechat', Path(tempfile.mkdtemp()), dt.datetime(2026, 12, 11, 12, 0),
+            dt.datetime(2026, 12, 10, 12, 0), 1, 1, False, 1, 1)
+        self.assertEqual(calls, [])
+
+    def test_export_app_reveals_a_hidden_app_then_tucks_it_back(self):
+        calls = []
+        export_chats.uia.app_state = lambda app: 'hidden'
+        export_chats.uia.show_app = lambda app: calls.append(('show', app))
+        export_chats.uia.hide_app = lambda app: calls.append(('hide', app)) or True
+        export_chats.background_window = lambda key: {
+            'owner': '微信', 'onscreen': True, 'w': 600, 'h': 400, 'x': 0, 'y': 0, 'id': 7}
+        export_chats.uia.capture = lambda *a, **k: False
+        export_chats.uia.frontmost = lambda: 'Safari'
+        export_chats.wait_for_login = lambda key, timeout, outdir: (None, 'window-missing')
+        export_chats.time.sleep = lambda seconds: None
+        export_chats.export_app(
+            'wechat', Path(tempfile.mkdtemp()), dt.datetime(2026, 12, 11, 12, 0),
+            dt.datetime(2026, 12, 10, 12, 0), 1, 1, False, 1, 1)
+        self.assertEqual(calls, [('show', 'wechat'), ('hide', 'wechat')])
+
+
+if __name__ == '__main__':
+    unittest.main()
