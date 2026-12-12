@@ -36,23 +36,11 @@ enum SettingsTab: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
-struct SettingsPaneHeightKey: PreferenceKey {
-    static var defaultValue: [SettingsTab: CGFloat] = [:]
-
-    static func reduce(value: inout [SettingsTab: CGFloat],
-                       nextValue: () -> [SettingsTab: CGFloat]) {
-        value.merge(nextValue(), uniquingKeysWith: { $1 })
-    }
-}
-
 struct SettingsView: View {
     @State private var selectedTab: SettingsTab = .general
-    @State private var paneHeights: [SettingsTab: CGFloat] = [:]
 
     private let windowWidth: CGFloat = 760
-    private let maximumHeight: CGFloat = 620
-    private let minimumHeight: CGFloat = 160
-    private let heightBuffer: CGFloat = 8
+    private let windowHeight: CGFloat = 620
 
     var body: some View {
         TabView(selection: $selectedTab) {
@@ -74,22 +62,6 @@ struct SettingsView: View {
         }
         .frame(width: windowWidth, height: windowHeight)
         .background(Color.settingsBackground)
-        .animation(.easeInOut(duration: 0.18), value: windowHeight)
-    }
-
-    private var windowHeight: CGFloat {
-        let measured = paneHeights[selectedTab] ?? fallbackHeight
-        return min(max(measured + heightBuffer, minimumHeight), maximumHeight)
-    }
-
-    private var fallbackHeight: CGFloat {
-        switch selectedTab {
-        case .general: return 300
-        case .automation: return maximumHeight
-        case .ai: return 470
-        case .permissions: return 280
-        case .advanced: return 180
-        }
     }
 
     private func pane<Content: View>(_ tab: SettingsTab,
@@ -102,17 +74,6 @@ struct SettingsView: View {
                 .padding(.horizontal, 22)
                 .padding(.top, 18)
                 .padding(.bottom, 26)
-                .background(
-                    GeometryReader { proxy in
-                        Color.clear.preference(
-                            key: SettingsPaneHeightKey.self,
-                            value: [tab: proxy.size.height]
-                        )
-                    }
-                )
-        }
-        .onPreferenceChange(SettingsPaneHeightKey.self) { heights in
-            paneHeights.merge(heights) { _, new in new }
         }
         .background(Color.settingsBackground)
         .tag(tab)
@@ -187,6 +148,37 @@ struct SettingsRow<Trailing: View>: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 9)
         .frame(minHeight: 42)
+    }
+}
+
+/// 输入框类设置项：标题在上、控件占满整张卡片宽度，
+/// 避免被挤成右侧一条窄框。
+struct SettingsFieldRow<Content: View>: View {
+    let title: String
+    let subtitle: String?
+    let content: Content
+
+    init(_ title: String, subtitle: String? = nil, @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.subtitle = subtitle
+        self.content = content()
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title)
+                .font(.system(size: 13))
+            if let subtitle, !subtitle.isEmpty {
+                Text(subtitle)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            content
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
     }
 }
 
@@ -337,11 +329,10 @@ struct AutomationSettingsPane: View {
             }
             if site == .mooc {
                 SettingsDivider()
-                SettingsRow(String(localized: "讨论区显示名"),
-                            subtitle: String(localized: "用于判断你是否已经回复过某个主题。只保存在本机；留空则只按本机记录去重。")) {
+                SettingsFieldRow(String(localized: "讨论区显示名"),
+                                 subtitle: String(localized: "用于判断你是否已经回复过某个主题。只保存在本机；留空则只按本机记录去重。")) {
                     TextField("你的名字", text: $model.discussionDisplayName)
                         .textFieldStyle(.roundedBorder)
-                        .frame(width: 220)
                 }
             }
         }
@@ -351,11 +342,10 @@ struct AutomationSettingsPane: View {
         VStack(alignment: .leading, spacing: 20) {
             SettingsSection(String(localized: "聊天日程提取"),
                             footer: String(localized: "企业微信只读取“消息”会话。")) {
-                SettingsRow(String(localized: "不读取的群聊关键词"),
-                            subtitle: String(localized: "用逗号分隔。")) {
+                SettingsFieldRow(String(localized: "不读取的群聊关键词"),
+                                 subtitle: String(localized: "用逗号分隔。")) {
                     TextField("年级交流群", text: $model.chatFilterKeywords)
                         .textFieldStyle(.roundedBorder)
-                        .frame(width: 280)
                 }
             }
 
@@ -419,17 +409,15 @@ struct AutomationSettingsPane: View {
     private var courseImportPane: some View {
         SettingsSection(String(localized: "课程录入"),
                         footer: String(localized: "网址请填写你所在学校的课表页面。AI 识别会把网页文字发送给 DeepSeek；账号和密码仍只在登录窗口中输入。")) {
-            SettingsRow(String(localized: "课表页面网址")) {
+            SettingsFieldRow(String(localized: "课表页面网址")) {
                 TextField("https://…", text: $model.courseImportURL)
                     .textFieldStyle(.roundedBorder)
-                    .frame(width: 420)
             }
             SettingsDivider()
-            SettingsRow(String(localized: "考试页面网址"),
-                        subtitle: String(localized: "AI 识别开启时，勾选“录入考试”会读取这个页面；留空则和课表页共用。")) {
+            SettingsFieldRow(String(localized: "考试页面网址"),
+                             subtitle: String(localized: "AI 识别开启时，勾选“录入考试”会读取这个页面；留空则和课表页共用。")) {
                 TextField("https://…", text: $model.courseImportExamURL)
                     .textFieldStyle(.roundedBorder)
-                    .frame(width: 420)
             }
             SettingsDivider()
             SettingsRow(String(localized: "AI 识别网页"),
@@ -439,11 +427,10 @@ struct AutomationSettingsPane: View {
                     .toggleStyle(.switch)
             }
             SettingsDivider()
-            SettingsRow(String(localized: "开学第一周周一"),
-                        subtitle: String(localized: "可选，格式 2026-08-31。网页没有写周次起点时使用。")) {
+            SettingsFieldRow(String(localized: "开学第一周周一"),
+                             subtitle: String(localized: "可选，格式 2026-08-31。网页没有写周次起点时使用。")) {
                 TextField("2026-08-31", text: $model.courseImportWeekStart)
                     .textFieldStyle(.roundedBorder)
-                    .frame(width: 140)
             }
             SettingsDivider()
             SettingsRow(String(localized: "登录"),
@@ -585,13 +572,12 @@ struct AISettingsPane: View {
         VStack(alignment: .leading, spacing: 20) {
             SettingsSection(String(localized: "API 密钥"),
                             footer: String(localized: "仅保存在本机钥匙串。")) {
-                SettingsRow(String(localized: "DeepSeek API 密钥")) {
+                SettingsFieldRow(String(localized: "DeepSeek API 密钥")) {
                     SecureField(model.hasDeepSeekKey
                                 ? String(localized: "已保存，输入可替换")
                                 : "sk-…",
                                 text: $model.deepSeekKeyDraft)
                         .textFieldStyle(.roundedBorder)
-                        .frame(width: 260)
                 }
                 SettingsDivider()
                 SettingsActionRow {

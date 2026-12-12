@@ -104,6 +104,8 @@ struct RootView: View {
             }
         }
         .listStyle(.sidebar)
+        // 去掉 List 自己的滚动背景，避免侧栏顶部出现一条与内容区不一致的黑线。
+        .scrollContentBackground(.hidden)
         // 左侧导航栏用 SwiftUI 原生列宽（可拖 210...320）；拖中栏分隔线时系统只改
         // content/detail 两列，侧栏宽度不动。两套 NavigationSplitView 共用同一个 ideal。
         .readColumnWidth { width in
