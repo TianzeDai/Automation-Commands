@@ -9,6 +9,7 @@
 - Apple 芯片（arm64）
 - macOS 27.2 或更新
 - 首次运行需要授予：辅助功能、自动化、日历、通知
+- 需要系统 python3：安装 Xcode Command Line Tools（`xcode-select --install`）或 Homebrew python3
 - 需要 DeepSeek API key（在应用「设置 → AI」里填写），以及你自己学校的课表页面网址
 
 安装
