@@ -26,7 +26,7 @@ ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 
 from schedule_rules import (  # noqa: E402
-    alarm_rule_note, alarm_times, clean_location, event_alarm_kind,
+    alarm_rule_note, alarm_times, clean_location, ddl_title, event_alarm_kind,
     extract_location, normalize_requirements, parse_alarm_tokens,
     resolve_event_extras, strip_schedule_prefix,
 )
@@ -125,9 +125,10 @@ def main():
     )
 
     if mode == "deadline":
-        end = sel
-        start = end - dt.timedelta(hours=1)
-        final = f"⏰ {end:%H:%M}截止｜{content}"
+        # A deadline is the instant the user picked: the event sits exactly on
+        # it (no fake 1-hour block), and the title never repeats the clock.
+        start = end = sel
+        final = ddl_title(content)
         alarm_base = end
         kind = "ddl"
     else:

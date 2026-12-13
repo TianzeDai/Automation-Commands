@@ -611,13 +611,14 @@ struct MatterCountdownCard: View {
     private func countdown(for matter: UpcomingExam) -> (value: String, unit: String) {
         guard let start = matter.startDate else { return ("—", "") }
         let now = Date()
-        if start <= now { return (String(localized: "今天"), String(localized: "开考")) }
-        let calendar = Calendar.current
-        if calendar.isDateInToday(start) { return (String(localized: "今天"), String(localized: "开考")) }
-        if calendar.isDateInTomorrow(start) { return (String(localized: "明天"), String(localized: "开考")) }
-        // Truncate: 30 hours is 1 day, not 2.
-        let days = Int(start.timeIntervalSince(now) / 86_400)
-        return ("\(max(0, days))", String(localized: "天后"))
+        // 已经开始但还没结束：显示进行中，而不是把“今天”当作倒计时。
+        if start <= now {
+            if let end = matter.endDate, end > now {
+                return (String(localized: "现在"), String(localized: "进行中"))
+            }
+            return ("—", "")
+        }
+        return CountdownText.importantMatter(to: start, now: now)
     }
 
     var body: some View {

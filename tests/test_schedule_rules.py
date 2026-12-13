@@ -106,6 +106,116 @@ class ContentKeyTest(unittest.TestCase):
         self.assertEqual(a, b)
 
 
+class DdlTitleTest(unittest.TestCase):
+    """DDL titles are “⏰ 截止｜内容”; the clock lives in the event, not the text."""
+
+    def test_canonical_title_has_no_clock(self):
+        self.assertEqual(schedule_rules.ddl_title('工程基础：农业机械部分'),
+                         '⏰ 截止｜工程基础：农业机械部分')
+
+    def test_new_and_old_prefix_strip_to_the_same_content(self):
+        for title in ('⏰ 20:00截止｜分析化学实验预习报告当堂交',
+                      '⏰ 截止｜分析化学实验预习报告当堂交'):
+            self.assertEqual(schedule_rules.strip_schedule_prefix(title),
+                             '分析化学实验预习报告当堂交')
+
+    def test_old_and_new_titles_share_one_content_key(self):
+        self.assertEqual(
+            schedule_rules.content_key('⏰ 20:00截止｜分析化学实验预习报告当堂交'),
+            schedule_rules.content_key('⏰ 截止｜分析化学实验预习报告当堂交'))
+
+    def test_new_title_still_counts_as_a_ddl(self):
+        self.assertEqual(schedule_rules.event_alarm_kind('⏰ 截止｜课程论文提交'), 'ddl')
+
+    def test_clock_title_is_migrated_to_the_new_format(self):
+        now = dt.datetime(2026, 12, 6, 12, 0)
+        existing = [{
+            'calendar': '作业', 'uid': 'OLD',
+            'summary': '⏰ 20:00截止｜工程基础：农业机械部分',
+            'start': '2026-12-13T20:00:00', 'end': '2026-12-13T20:00:00',
+            'description': 'DSH-NIGHTLY:fp\nDDL提醒v2：截止前3小时、1小时',
+        }]
+        old_update = schedule_agent.update_event
+        schedule_agent.update_event = lambda *args: 'NEW'
+        try:
+            existing, repaired = schedule_agent.repair_owned_ddl(existing, now)
+        finally:
+            schedule_agent.update_event = old_update
+        self.assertEqual(len(repaired), 1)
+        self.assertEqual(existing[0]['summary'], '⏰ 截止｜工程基础：农业机械部分')
+        self.assertEqual(existing[0]['start'], '2026-12-13T20:00:00')
+        self.assertEqual(existing[0]['end'], '2026-12-13T20:00:00')
+
+    def test_midnight_legacy_title_is_migrated(self):
+        now = dt.datetime(2026, 11, 20, 12, 0)
+        existing = [{
+            'calendar': '作业', 'uid': 'MID',
+            'summary': '⏰ 24:00截止｜辅导员学生满意度测评',
+            'start': '2026-11-29T23:00:00', 'end': '2026-11-30T00:00:00',
+            'description': 'DSH-NIGHTLY:fp\nDDL提醒v2：截止前3小时、1小时',
+        }]
+        old_update = schedule_agent.update_event
+        schedule_agent.update_event = lambda *args: 'NEW'
+        try:
+            existing, repaired = schedule_agent.repair_owned_ddl(existing, now)
+        finally:
+            schedule_agent.update_event = old_update
+        self.assertEqual(len(repaired), 1)
+        self.assertEqual(existing[0]['summary'], '⏰ 截止｜辅导员学生满意度测评')
+        self.assertEqual(existing[0]['start'], '2026-11-30T00:00:00')
+        self.assertEqual(existing[0]['end'], '2026-11-30T00:00:00')
+
+    def test_correct_new_format_event_is_left_alone(self):
+        now = dt.datetime(2026, 12, 6, 12, 0)
+        existing = [{
+            'calendar': '作业', 'uid': 'NEW',
+            'summary': '⏰ 截止｜工程基础：农业机械部分',
+            'start': '2026-12-13T20:00:00', 'end': '2026-12-13T20:00:00',
+            'description': 'DSH-NIGHTLY:fp\nDDL提醒v2：截止前3小时、1小时',
+        }]
+        old_update = schedule_agent.update_event
+        schedule_agent.update_event = lambda *args: 'REWRITTEN'
+        try:
+            existing, repaired = schedule_agent.repair_owned_ddl(existing, now)
+        finally:
+            schedule_agent.update_event = old_update
+        self.assertEqual(repaired, [])
+        self.assertEqual(existing[0]['uid'], 'NEW')
+
+    def test_legacy_word_prefix_is_migrated_to_the_new_format(self):
+        now = dt.datetime(2026, 12, 6, 12, 0)
+        events = [{'calendar': '作业', 'uid': 'W', 'summary': '⏰ 提交｜课程论文',
+                   'start': '2026-12-07T09:00:00', 'end': '2026-12-07T09:00:00',
+                   'description': ''}]
+        out = schedule_agent.old_ddl_updates(events, now)
+        self.assertEqual(len(out), 1)
+        self.assertEqual(out[0]['title'], '⏰ 截止｜课程论文')
+        # A word-only legacy prefix has no clock; the old 20:00 default stays.
+        self.assertEqual(out[0]['start'], dt.datetime(2026, 12, 7, 20, 0))
+        self.assertIn('20:00', out[0]['note'])
+
+
+class DdlNoteTest(unittest.TestCase):
+    """Repairing a DDL note must replace the generated lines, never add to them."""
+
+    def test_generated_reminder_lines_are_dropped(self):
+        notes = ('原文：xxx\nDSH-NIGHTLY:fp\n'
+                 '按类别提醒设置：提前3小时、提前1小时\n'
+                 'DDL提醒：提前3小时、1小时\n'
+                 '已过提醒：12-10 17:00')
+        self.assertEqual(schedule_agent.strip_ddl_reminder_marker(notes),
+                         '原文：xxx\nDSH-NIGHTLY:fp')
+
+    def test_confirmation_reminder_line_is_dropped(self):
+        notes = ('原文：xxx\n提醒：按类别提醒设置：提前3小时、提前1小时\n'
+                 'DDL提醒：提前3小时、1小时')
+        self.assertEqual(schedule_agent.strip_ddl_reminder_marker(notes), '原文：xxx')
+
+    def test_user_text_is_kept(self):
+        self.assertEqual(schedule_agent.strip_ddl_reminder_marker('a\n提醒：带计算器'),
+                         'a\n提醒：带计算器')
+
+
 class AgentOverrideTest(unittest.TestCase):
     def test_model_2000_ddl_is_moved_to_class_start(self):
         now = dt.datetime(2026, 12, 6, 12, 0)
@@ -123,7 +233,7 @@ class AgentOverrideTest(unittest.TestCase):
         self.assertEqual(len(events), 1)
         self.assertEqual(events[0]['start'], dt.datetime(2026, 12, 7, 8, 0))
         self.assertEqual(events[0]['end'], dt.datetime(2026, 12, 7, 8, 0))
-        self.assertTrue(events[0]['title'].startswith('⏰ 08:00截止｜'))
+        self.assertEqual(events[0]['title'], '⏰ 截止｜分析化学实验预习报告当堂交')
         self.assertEqual(len(fixed), 1)
         self.assertEqual(pending, [])
 
@@ -176,7 +286,7 @@ class AgentOverrideTest(unittest.TestCase):
             schedule_agent.is_suppressed = old_suppressed
         self.assertEqual(len(repaired), 1)
         self.assertEqual(existing[0]['uid'], 'NEW')
-        self.assertTrue(existing[0]['summary'].startswith('⏰ 08:00截止｜'))
+        self.assertTrue(existing[0]['summary'].startswith('⏰ 截止｜'))
         self.assertEqual(existing[0]['start'], '2026-12-07T08:00:00')
 
 
@@ -321,6 +431,118 @@ class ReminderInheritanceTest(unittest.TestCase):
         self.assertEqual(times, [dt.datetime(2026, 12, 20, 12, 16)])
 
 
+class VoluntaryClassificationTest(unittest.TestCase):
+    def test_uncertain_time_does_not_turn_a_voluntary_activity_into_pending(self):
+        reason = ("该活动为群内招募4名学生观众、需报名且额满即止，属于自愿参加的"
+                  "非硬性活动，按规则忽略/不建日程；且消息未给出明确日期（仅“本周三”），"
+                  "无法确认具体日期")
+        self.assertTrue(schedule_agent.is_voluntary_reason(reason))
+
+    def test_uncertain_whether_it_is_mandatory_stays_pending(self):
+        self.assertFalse(schedule_agent.is_voluntary_reason("无法确认是学校硬性要求，未写入"))
+        self.assertFalse(schedule_agent.is_voluntary_reason("无法确认该活动是否自愿"))
+        self.assertFalse(schedule_agent.is_voluntary_reason("无法确认是否需要报名"))
+        self.assertFalse(schedule_agent.is_voluntary_reason("考试日期或时间不明确"))
+
+    def test_definite_registration_wins_over_mandatory_uncertainty(self):
+        self.assertTrue(schedule_agent.is_voluntary_reason(
+            "需报名，但无法确认是否为学校硬性要求"))
+
+    def test_clear_voluntary_signals_are_kept(self):
+        self.assertTrue(schedule_agent.is_voluntary_reason(
+            "时间不完整", "示例社团招募学生观众", "现招募4名学生观众，额满即止"))
+        self.assertTrue(schedule_agent.is_voluntary_reason("按规则忽略：需报名活动"))
+        self.assertTrue(schedule_agent.is_voluntary_reason("需报名且非学校硬性要求参加的活动"))
+        self.assertFalse(schedule_agent.is_voluntary_reason("时间不完整"))
+
+
+class PendingTimeTest(unittest.TestCase):
+    """A review row must open on the date+clock the chat actually contained."""
+
+    def test_weekday_and_fullwidth_clock_fill_pending_time(self):
+        root = Path(tempfile.mkdtemp())
+        chat = root / 'qq' / 'chat_01'
+        chat.mkdir(parents=True)
+        (chat / 'transcript.txt').write_text(
+            '示例社团通知\n12-10 15:20\n'
+            '日（本周三）晚18：40，地点：大学生活动中心报告厅……现招募4名学生观众\n',
+            encoding='utf-8')
+        (chat / 'meta.json').write_text(
+            json.dumps({'last_activity': '2026-12-13T11:58:00'}), encoding='utf-8')
+        pending = [{
+            'title': '示例社团招募学生观众（本周三晚18:40，大学生活动中心报告厅）',
+            'reason': '需报名且非学校硬性要求参加的活动',
+            'source': 'qq/chat_01/transcript.txt',
+            'evidence': '日（本周三）晚18：40，地点：大学生活动中心报告厅……现招募4名学生观众',
+        }]
+        schedule_agent.resolve_pending_times(
+            pending, root, dt.datetime(2026, 12, 13, 14, 0))
+        # Message sent on Thursday 12-10: “本周三” is the next Wednesday.
+        self.assertEqual(pending[0]['start'], '2026-12-16T18:40:00')
+        self.assertEqual(pending[0]['end'], '2026-12-16T20:40:00')
+
+    def test_explicit_month_day_and_clock_fill_a_deadline(self):
+        pending = [{
+            'title': '第8章化学作业', 'reason': '时间待确认',
+            'evidence': '第8章化学作业12月17日16：00截止',
+        }]
+        schedule_agent.resolve_pending_times(
+            pending, Path('/tmp/does-not-exist'), dt.datetime(2026, 12, 13, 14, 0))
+        self.assertEqual(pending[0]['start'], '2026-12-17T16:00:00')
+        self.assertEqual(pending[0]['end'], '2026-12-17T16:00:00')
+
+    def test_time_range_is_kept_as_a_real_span(self):
+        pending = [{
+            'title': '实验课', 'reason': '时间不明确',
+            'evidence': '12月20日 18:40-20:00 实验楼A201',
+        }]
+        schedule_agent.resolve_pending_times(
+            pending, Path('/tmp/does-not-exist'), dt.datetime(2026, 12, 13, 14, 0))
+        self.assertEqual(pending[0]['start'], '2026-12-20T18:40:00')
+        self.assertEqual(pending[0]['end'], '2026-12-20T20:00:00')
+
+    def test_model_start_is_normalized_for_the_board(self):
+        pending = [{
+            'title': '安全教育活动', 'reason': '需确认',
+            'start': '2026-12-20 08:00:00', 'end': '',
+        }]
+        schedule_agent.resolve_pending_times(
+            pending, Path('/tmp/does-not-exist'), dt.datetime(2026, 12, 13, 14, 0))
+        self.assertEqual(pending[0]['start'], '2026-12-20T08:00:00')
+        self.assertEqual(pending[0]['end'], '2026-12-20T10:00:00')
+
+    def test_date_only_model_start_gets_clock_from_evidence(self):
+        pending = [{
+            'title': '第8章化学作业', 'reason': '时间待确认',
+            'start': '2026-12-17T00:00:00', 'end': '',
+            'evidence': '第8章化学作业12月17日16:00截止',
+        }]
+        schedule_agent.resolve_pending_times(
+            pending, Path('/tmp/does-not-exist'), dt.datetime(2026, 12, 13, 14, 0))
+        self.assertEqual(pending[0]['start'], '2026-12-17T16:00:00')
+        self.assertEqual(pending[0]['end'], '2026-12-17T16:00:00')
+
+    def test_january_date_in_december_rolls_to_next_year(self):
+        pending = [{
+            'title': '期末考试', 'reason': '时间不明确',
+            'evidence': '1月5日9:00 期末考试',
+        }]
+        schedule_agent.resolve_pending_times(
+            pending, Path('/tmp/does-not-exist'), dt.datetime(2026, 12, 13, 14, 0))
+        self.assertEqual(pending[0]['start'], '2027-01-05T09:00:00')
+
+    def test_no_date_or_no_clock_leaves_the_board_default(self):
+        pending = [
+            {'title': '待确认', 'reason': '时间另行通知', 'evidence': '具体时间等通知'},
+            {'title': '只有日期', 'reason': '时间不明确', 'evidence': '12月20日见'},
+        ]
+        schedule_agent.resolve_pending_times(
+            pending, Path('/tmp/does-not-exist'), dt.datetime(2026, 12, 13, 14, 0))
+        for item in pending:
+            self.assertNotIn('start', item)
+            self.assertNotIn('end', item)
+
+
 class ConfirmWriteTest(unittest.TestCase):
     def test_confirm_passes_location_and_similar_reminder_to_calendar(self):
         tmp = Path(tempfile.mkdtemp()) / 'report.json'
@@ -384,6 +606,57 @@ class ConfirmWriteTest(unittest.TestCase):
         self.assertEqual(created['location'], '综合楼101')
         self.assertEqual(created['requirements'], '当堂测试\n课后作业\n雨课堂签到')
         self.assertEqual(created['alarm_note'], '已继承相似日程的提醒：提前20分钟')
+
+    def test_deadline_is_written_on_the_deadline_instant(self):
+        tmp = Path(tempfile.mkdtemp()) / 'report.json'
+        pending = {'title': '第8章化学作业', 'reason': '时间待确认',
+                   'source': 'qq/chat_02/transcript.txt',
+                   'evidence': '第8章化学作业12月17日16:00截止'}
+        tmp.write_text(json.dumps({'pending': [pending], 'skipped': [], 'created': []},
+                                  ensure_ascii=False), encoding='utf-8')
+        calls = []
+        old = {
+            'REPORT': schedule_confirm.REPORT,
+            'read_calendar_events': schedule_confirm.read_calendar_events,
+            'remove_suppressed': schedule_confirm.remove_suppressed,
+            'run': schedule_confirm.subprocess.run,
+        }
+        schedule_confirm.REPORT = tmp
+        schedule_confirm.read_calendar_events = lambda start, end: []
+        schedule_confirm.remove_suppressed = lambda *args: None
+
+        class Result:
+            returncode = 0
+            stdout = 'UID'
+            stderr = ''
+
+        def fake_run(args, **kwargs):
+            calls.append(list(args))
+            return Result()
+
+        schedule_confirm.subprocess.run = fake_run
+        argv = sys.argv
+        sys.argv = ['schedule_confirm.py', 'deadline', '作业', '第8章化学作业',
+                    '2026-12-17T16:00:00', 'qq/chat_02/transcript.txt',
+                    '第8章化学作业', '', '']
+        try:
+            schedule_confirm.main()
+        finally:
+            sys.argv = argv
+            schedule_confirm.REPORT = old['REPORT']
+            schedule_confirm.read_calendar_events = old['read_calendar_events']
+            schedule_confirm.remove_suppressed = old['remove_suppressed']
+            schedule_confirm.subprocess.run = old['run']
+
+        add = next(call for call in calls if 'cal_add3.applescript' in call[1])
+        self.assertEqual(add[3], '⏰ 截止｜第8章化学作业')
+        self.assertEqual(add[4], '2026-12-17T16:00:00')
+        self.assertEqual(add[5], '2026-12-17T16:00:00')
+        self.assertIn('截止：2026-12-17 16:00', add[7])
+        report = json.loads(tmp.read_text(encoding='utf-8'))
+        self.assertEqual(report['created'][0]['title'], '⏰ 截止｜第8章化学作业')
+        self.assertEqual(report['created'][0]['start'], '2026-12-17T16:00:00')
+        self.assertEqual(report['created'][0]['end'], '2026-12-17T16:00:00')
 
     def test_single_moment_event_is_written_without_fake_duration(self):
         tmp = Path(tempfile.mkdtemp()) / 'report.json'

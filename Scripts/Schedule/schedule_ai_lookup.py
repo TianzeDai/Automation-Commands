@@ -48,15 +48,54 @@ def read_key():
 def parse_dt(value):
     if not value:
         return None
-    for fmt in ("%Y-%m-%dT%H:%M:%S", "%Y-%m-%dT%H:%M"):
+    text = str(value).strip().replace("Z", "")
+    for fmt in ("%Y-%m-%dT%H:%M:%S", "%Y-%m-%dT%H:%M",
+                "%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M"):
         try:
-            return dt.datetime.strptime(str(value)[:len(fmt)+2], fmt)
+            return dt.datetime.strptime(text, fmt)
         except Exception:
             pass
     try:
-        return dt.datetime.fromisoformat(str(value).replace("Z", ""))
+        return dt.datetime.fromisoformat(text)
     except Exception:
         return None
+
+
+def coerce_time(value, item, logs, now):
+    """Parse an AI timestamp, including a Chinese date/clock expression."""
+    parsed = parse_dt(value)
+    if parsed:
+        return parsed
+    text = str(value or "").strip()
+    if not text:
+        return None
+    try:
+        from schedule_agent import resolve_pending_times
+        probe = {"title": "", "evidence": text,
+                 "source": item.get("source", "")}
+        resolve_pending_times([probe], logs, now)
+        return parse_dt(probe.get("start"))
+    except Exception:
+        return None
+
+
+def normalize_result_times(item, result, logs, now):
+    """Make every time the model returned a board-ready ISO string."""
+    for key in ("start", "end", "deadline"):
+        value = result.get(key)
+        if not value:
+            continue
+        parsed = coerce_time(value, item, logs, now)
+        result[key] = iso(parsed) if parsed else ""
+
+
+def item_message_time(item, logs, now):
+    """Timestamp of the chat message, used for “明天/本周三” in the prompt."""
+    try:
+        from schedule_agent import _pending_anchor_datetime
+        return iso(_pending_anchor_datetime(logs, item, now))
+    except Exception:
+        return ""
 
 
 def has_specific_time(item):
@@ -223,6 +262,11 @@ def apply_review_extras(item, result):
         return False
     changed = False
     location = clean_location(result.get("location"))
+    if not location:
+        # The model sometimes returns only the quote; keep the deterministic
+        # campus-place extraction as a fallback instead of dropping the place.
+        location = clean_location(extract_location(
+            item.get("title", ""), item.get("evidence", ""), item.get("reason", "")))
     if location and location != item.get("location"):
         item["location"] = location
         changed = True
@@ -234,29 +278,93 @@ def apply_review_extras(item, result):
     return changed
 
 
+def _set_resolved_time(item, start, end, note):
+    item["start"] = iso(start) if start else ""
+    item["end"] = iso(end) if end else ""
+    item["ai_note"] = note
+    item["ai_resolved"] = True
+    item.pop("ai_direction", None)
+    return True
+
+
 def apply_resolution(item, result):
     apply_review_extras(item, result)
-    kind = result.get("kind") or "event"
-    if kind == "event":
-        start = result.get("start")
-        end = result.get("end")
-        if start and end:
-            item["start"] = start
-            item["end"] = end
-            item["ai_note"] = "AI 已从原始聊天记录找到开始和结束时间"
+    kind = (result.get("kind") or "event").lower()
+    start = parse_dt(result.get("start"))
+    end = parse_dt(result.get("end"))
+    deadline = parse_dt(result.get("deadline"))
+    if kind == "ddl":
+        point = deadline or end or start
+        if point:
+            if point.hour == 0 and point.minute == 0:
+                # Date-only deadline: let the deterministic parser take the
+                # clock from the original chat instead of showing midnight.
+                # Keep the date (at 00:00) so a missing clock cannot lose
+                # the day and fall back to tomorrow; the deterministic parser
+                # replaces the clock when the original text has one.
+                item["start"] = iso(point)
+                item["end"] = ""
+                item["ai_note"] = "AI 只找到截止日期，钟点按原文继续核对"
+                item["ai_resolved"] = True
+                item.pop("ai_direction", None)
+                return True
+            return _set_resolved_time(item, None, point,
+                                      "AI 已从原始聊天记录找到截止时间")
+        return False
+    # An event with only one side is still useful: keep the known moment and
+    # give the board a sane, editable counterpart instead of discarding it.
+    if start is None and end is not None:
+        return _set_resolved_time(item, None, end,
+                                  "AI 只找到结束/截止时刻，已按单一时点预填")
+    if start is None and deadline is not None:
+        start = deadline
+    if start is None:
+        return False
+    note = "AI 已从原始聊天记录找到开始和结束时间"
+    if end is None:
+        if start.hour == 0 and start.minute == 0:
+            # The model only resolved the date.  Keep it for the board but let
+            # the deterministic parser take the clock from the original chat
+            # instead of inventing a 00:00–02:00 block.
+            item["start"] = iso(start)
+            item["end"] = ""
+            item["ai_note"] = "AI 只找到日期，钟点按原文继续核对"
             item["ai_resolved"] = True
             item.pop("ai_direction", None)
             return True
-    else:
-        deadline = result.get("deadline") or result.get("end")
-        if deadline:
-            item["start"] = ""
-            item["end"] = deadline
-            item["ai_note"] = "AI 已从原始聊天记录找到截止时间"
-            item["ai_resolved"] = True
-            item.pop("ai_direction", None)
-            return True
-    return False
+        end = start + dt.timedelta(hours=2)
+        note = "AI 只找到开始时间，结束时间按 2 小时预填，可修改"
+    elif end < start:
+        end = start + dt.timedelta(hours=2)
+        note = "AI 给出的结束时间早于开始时间，已按 2 小时预填，可修改"
+    elif end - start <= dt.timedelta(minutes=1):
+        end = start
+        note = "AI 从原始聊天记录找到单一时点"
+    return _set_resolved_time(item, start, end, note)
+
+
+def deterministic_time_fill(item, logs, now):
+    """Last resort: resolve the date/clock written in the original chat.
+
+    The model can miss a perfectly explicit “本周三晚 18:40”; the same parser
+    used for 待确认 rows then fills the time so the board still opens on it.
+    """
+    if has_specific_time(item):
+        return False
+    try:
+        from schedule_agent import resolve_pending_times
+        before = (item.get("start"), item.get("end"))
+        resolve_pending_times([item], logs, now)
+        if (item.get("start"), item.get("end")) == before:
+            return False
+    except Exception:
+        return False
+    if not item.get("start") and not item.get("end"):
+        return False
+    item["ai_note"] = "AI 未给出完整时间，已按聊天原文的日期和钟点补齐"
+    item["ai_resolved"] = True
+    item.pop("ai_direction", None)
+    return True
 
 
 def web_lookup(url):
@@ -312,12 +420,19 @@ def review_item(item, key, logs, all_text, course_text, anchors, now, summary):
         # 聊天记录被清理后，条目自身保留的原文片段仍然足够重新核对地点与要求。
         evidence = (item.get("evidence") or "").strip()
         text = (source_text + "\n\n" + all_text + "\n\n" + evidence).strip()[:160000]
+        prompt_item = dict(item)
+        message_time = item_message_time(item, logs, now)
+        if message_time:
+            prompt_item["message_time"] = message_time
         try:
             if text:
-                result = ask_ai(key, item, text, course_text)
+                result = ask_ai(key, prompt_item, text, course_text)
         except Exception as exc:
             print("AI lookup failed:", exc, flush=True)
 
+        # Normalise whatever shape the model used (“2026-12-17 16:00”,
+        # “本周三晚 18:40”) before it reaches the report/board.
+        normalize_result_times(item, result, logs, now)
         # Location and detailed requirements are independent of whether the
         # model managed to resolve the time; always keep what it found.
         apply_review_extras(item, result)
@@ -339,7 +454,8 @@ def review_item(item, key, logs, all_text, course_text, anchors, now, summary):
                 else:
                     web_text = (web.get("title") or "") + "\n" + (web.get("text") or "")
                     try:
-                        second = ask_ai(key, item, web_text, course_text)
+                        second = ask_ai(key, prompt_item, web_text, course_text)
+                        normalize_result_times(item, second, logs, now)
                         apply_review_extras(item, second)
                         resolved = apply_resolution(item, second) or resolved
                         if apply_class_anchor(item, anchors, now):
@@ -347,6 +463,12 @@ def review_item(item, key, logs, all_text, course_text, anchors, now, summary):
                         result = second
                     except Exception as exc:
                         print("AI lookup after web failed:", exc, flush=True)
+
+    # Even when the model missed it (or there is no key), use the explicit
+    # date and clock in the original chat.  This is what makes the board's
+    # time field open on the confirmed time.
+    if not has_specific_time(item) and deterministic_time_fill(item, logs, now):
+        resolved = True
 
     if resolved:
         summary["resolved"] += 1

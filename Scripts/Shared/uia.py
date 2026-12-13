@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-import json, os, subprocess, time, hashlib
+import json, os, subprocess, tempfile, time, hashlib
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 BIN = os.path.join(ROOT, 'bin')
@@ -78,6 +78,41 @@ def hide_app(app):
     return rc == 0
 
 
+def park_app(app):
+    """Move every window of the app to the screen's top edge (1px visible).
+
+    The window stays a normal composited window, so ``screencapture -l`` and
+    background clicks keep working, but the user sees nothing.  Returns the
+    JSON state that ``restore_app`` needs, or ``""`` on failure.
+    """
+    bid = BIDS.get(app, app)
+    rc, so, se = sh(f'"{BIN}/winmove" "{bid}" park', timeout=20)
+    if rc != 0 or not so.strip():
+        return ""
+    return so.strip()
+
+
+def restore_app(app, state):
+    if not state:
+        return False
+    bid = BIDS.get(app, app)
+    path = None
+    try:
+        fd, path = tempfile.mkstemp(prefix='automation-winmove-', suffix='.json')
+        with os.fdopen(fd, 'w', encoding='utf-8') as f:
+            f.write(state)
+        rc, so, se = sh(f'"{BIN}/winmove" "{bid}" restore "{path}"', timeout=20)
+        return rc == 0
+    except Exception:
+        return False
+    finally:
+        if path:
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+
+
 def bg_available():
     return os.path.exists(os.path.join(BIN, 'bgclick'))
 
@@ -106,6 +141,16 @@ def bg_end(pid, wid, frame):
     return _bg(pid, wid, frame, (0, 0, 'end'))
 
 def capture(wid, path, timeout=20):
+    """Capture one window, including a hidden window.
+
+    ScreenCaptureKit renders the window's own content even while the app is
+    hidden; ``screencapture -l`` goes blank for hidden windows on this macOS.
+    """
+    helper = os.path.join(BIN, 'wincapture')
+    if os.path.exists(helper):
+        rc, so, se = sh(f'"{helper}" {wid} "{path}"', timeout=timeout)
+        if rc == 0 and os.path.exists(path):
+            return True
     rc, so, se = sh(f'screencapture -x -o -l{wid} "{path}"', timeout=timeout)
     return rc == 0 and os.path.exists(path)
 

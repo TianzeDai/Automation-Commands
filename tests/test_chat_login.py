@@ -302,7 +302,7 @@ class LoginDetectionTest(unittest.TestCase):
         export_chats.time.sleep = lambda seconds: None
         export_chats.set_progress = lambda state, *a, **k: states.append(state)
         export_chats.probe_window = lambda w, path: ocr([('重新登录', 140, 400, 100, 30)])
-        def background(data, win):
+        def background(data, win, app_key=""):
             calls['background'] += 1
             return True
         export_chats._background_login_click = background

@@ -20,7 +20,7 @@ except ImportError:  # 缺少用量模块时不影响日程提取本身
         return None
 from schedule_rules import (
     alarm_rule_note, alarm_times, clean_location, content_key,
-    course_anchor_events, event_alarm_kind, extract_location,
+    course_anchor_events, ddl_title, event_alarm_kind, extract_location,
     is_during_class, parse_alarm_tokens, resolve_class_time,
     resolve_event_extras, should_anchor_to_class, strip_schedule_prefix,
 )
@@ -133,7 +133,8 @@ def as_dt(v):
 
 def clean_content(title):
     s = title.strip()
-    s = re.sub(r'^⏰\s*[^｜|]{1,20}截止\s*[｜|]\s*', '', s)
+    # Accept both the current “⏰ 截止｜内容” and the old “⏰ 20:00截止｜内容”.
+    s = re.sub(r'^⏰\s*[^｜|]{0,20}截止\s*[｜|]\s*', '', s)
     s = re.sub(r'^(?:【🚩DDL】|🚩DDL[｜|]|⏰\s*DDL\s*[｜|])\s*', '', s)
     return s.strip()
 
@@ -163,8 +164,17 @@ def ddl_reminder_marker(category):
     return "DDL提醒：" + (describe_reminders(configured) or "不提醒")
 
 
+# Every reminder line this module writes into a DDL note.  A repair rewrites
+# the note from its non-generated lines, so these must all be dropped first or
+# each repair would append another copy.
+_GENERATED_NOTE_RE = re.compile(
+    r'(?m)^(?:DDL提醒[^\n]*|按类别提醒设置：[^\n]*|已过提醒：[^\n]*'
+    r'|提醒：(?:按类别提醒设置|已继承相似日程的提醒|按同类日程默认提醒)[^\n]*)\n?'
+)
+
+
 def strip_ddl_reminder_marker(notes):
-    return re.sub(r'\n?DDL提醒[^\n]*', '', notes or '').strip()
+    return _GENERATED_NOTE_RE.sub('', notes or '').strip()
 
 
 def ddl_alarms(deadline, now, category="作业"):
@@ -324,14 +334,27 @@ def repair_owned_ddl(events, now):
         start = as_dt(ev.get("start"))
         if not end or not start: continue
         m = re.search(r'(\d{1,2}):(\d{2})截止', summary)
-        if not m: continue
-        try:
-            deadline_at = end.replace(hour=int(m.group(1)), minute=int(m.group(2)), second=0, microsecond=0)
-        except Exception:
+        deadline_at = None
+        if m:
+            # Legacy titles carried the clock (“⏰ 20:00截止｜…”); that clock is
+            # the deadline and the event times follow it.
+            try:
+                deadline_at = end.replace(hour=int(m.group(1)), minute=int(m.group(2)), second=0, microsecond=0)
+            except ValueError:
+                # “24:00截止” (midnight) and other out-of-range clocks fall
+                # back to the event end below instead of being left stale.
+                deadline_at = None
+        if deadline_at is None:
+            # The current title has no clock: the event itself is the deadline
+            # (start == end, or a block whose end is the deadline).
+            deadline_at = end.replace(second=0, microsecond=0)
+        if "｜" not in summary:
+            continue
+        content = summary.split("｜", 1)[-1].strip()
+        if not content:
             continue
         new_end = deadline_at
-        content = summary.split("｜", 1)[-1].strip()
-        clean_summary = f"⏰ {deadline_at:%H:%M}截止｜{content}"
+        clean_summary = ddl_title(content)
         category = category_of_event(ev)
         marker = ddl_reminder_marker(category)
         aligned = abs((start - deadline_at).total_seconds()) < 1 and abs((end - new_end).total_seconds()) < 1 and summary == clean_summary and marker in description
@@ -733,17 +756,245 @@ def infer_relative_pending(pending, logs, now):
     return kept, inferred
 
 
-def is_voluntary_reason(reason):
+_WEEKDAY_INDEX = {
+    "一": 0, "二": 1, "三": 2, "四": 3, "五": 4, "六": 5, "日": 6, "天": 6,
+    "1": 0, "2": 1, "3": 2, "4": 3, "5": 4, "6": 5, "7": 6,
+}
+_WEEKDAY_RE = re.compile(r'(下个?周|下星期|下礼拜|本周|这周|这个?周|周|星期|礼拜)\s*([一二三四五六日天1-7])')
+_RELATIVE_DAYS = (
+    ("大后天", 3), ("后天", 2), ("明天", 1), ("明日", 1), ("明晚", 1),
+    ("今天", 0), ("今日", 0), ("今晚", 0), ("当天", 0),
+)
+# The same split the confirmation row uses in Swift (`isDeadlineLike`): a
+# span word wins over a point word, so a resolved pending item opens with the
+# right picker and a single moment is written as a DDL, not a fake block.
+_PENDING_SPAN_WORDS = (
+    "考试", "测验", "测试", "答辩", "上课", "课程", "讲座", "会议",
+    "活动", "面试", "实验", "培训", "分享会", "宣讲", "招聘",
+)
+_PENDING_POINT_WORDS = ("ddl", "deadline", "截止", "提交", "作业", "报名截止")
+
+
+def _pending_datetime(value):
+    if isinstance(value, dt.datetime):
+        return value.replace(microsecond=0)
+    s = str(value or "").strip()
+    if not s:
+        return None
+    for fmt in ("%Y-%m-%dT%H:%M:%S", "%Y-%m-%dT%H:%M",
+                "%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M"):
+        try:
+            return dt.datetime.strptime(s, fmt)
+        except Exception:
+            pass
+    return as_dt(s)
+
+
+def _pending_anchor_datetime(logs, item, now):
+    """Message time of this pending row, used to resolve “本周三/明天”.
+
+    The row points at its transcript; the timestamp nearest the quoted line is
+    more reliable than the run time (the chat may be a day old).
+    """
+    source = (item.get("source") or "").strip()
+    path = (Path(logs) / source) if (logs and source) else None
+    if not path or not path.exists():
+        return now
+    try:
+        lines = path.read_text(encoding="utf-8", errors="ignore").splitlines()
+    except Exception:
+        return now
+    evidence = (item.get("evidence") or "").strip()
+    title = (item.get("title") or "").strip()
+    idx = -1
+    for i, line in enumerate(lines):
+        if (evidence and evidence[:18] in line) or (title[:8] and title[:8] in line):
+            idx = i
+            break
+    meta_dt = now
+    try:
+        meta = json.loads((path.parent / "meta.json").read_text(encoding="utf-8"))
+        if meta.get("last_activity"):
+            meta_dt = dt.datetime.fromisoformat(meta["last_activity"])
+    except Exception:
+        pass
+    return message_datetime(lines, idx, meta_dt) if idx >= 0 else meta_dt
+
+
+def _pending_date(text, anchor):
+    """Resolve the date words in a review row against the message date."""
+    m = re.search(r'(20\d{2})[-/年](\d{1,2})[-/月](\d{1,2})', text)
+    if m:
+        try:
+            return dt.date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+        except ValueError:
+            pass
+    m = re.search(r'(\d{1,2})\s*月\s*(\d{1,2})\s*[日号]', text)
+    if m:
+        try:
+            day = anchor.date().replace(month=int(m.group(1)), day=int(m.group(2)))
+        except ValueError:
+            day = None
+        if day is not None:
+            # A December chat saying “1月5日” means the coming January.
+            if day < anchor.date() - dt.timedelta(days=180):
+                try:
+                    day = day.replace(year=day.year + 1)
+                except ValueError:
+                    pass
+            return day
+    for word, delta in _RELATIVE_DAYS:
+        if word in text:
+            return anchor.date() + dt.timedelta(days=delta)
+    m = _WEEKDAY_RE.search(text)
+    if m:
+        weekday = _WEEKDAY_INDEX.get(m.group(2))
+        if weekday is None:
+            return None
+        monday = anchor.date() - dt.timedelta(days=anchor.weekday())
+        if m.group(1).startswith("下"):
+            monday += dt.timedelta(days=7)
+        target = monday + dt.timedelta(days=weekday)
+        # “本周三” sent after Wednesday means the coming Wednesday, not one
+        # in the past; a bare “周三” always means the next one.
+        if target < anchor.date():
+            target += dt.timedelta(days=7)
+        return target
+    return None
+
+
+def _clock_period(text, start):
+    prefix = text[max(0, start - 2):start]
+    m = re.search(r'(凌晨|早上|上午|中午|下午|傍晚|晚上|今晚|明晚|晚)$', prefix)
+    return m.group(1) if m else ""
+
+
+def _apply_clock_period(hour, period):
+    if period in ("下午", "傍晚", "晚上", "今晚", "明晚", "晚") and hour < 12:
+        return hour + 12
+    if period == "中午" and hour < 11:
+        return hour + 12
+    if period == "凌晨" and hour == 12:
+        return 0
+    return hour
+
+
+def _pending_clock(text):
+    """Return ``(hour, minute, end_hour, end_minute)`` or ``None``.
+
+    Handles both ``18:40`` / ``18：40`` (OCR often uses the full-width colon)
+    and ``晚上七点半``.  The end time is only present for an explicit range.
+    """
+    m = re.search(
+        r'(\d{1,2})\s*[:：]\s*(\d{2})'
+        r'(?:\s*[-—–~～至到]\s*(\d{1,2})\s*[:：]\s*(\d{2}))?',
+        text)
+    if m:
+        hour, minute = int(m.group(1)), int(m.group(2))
+        if hour <= 24 and minute < 60:
+            period = _clock_period(text, m.start())
+            hour = _apply_clock_period(hour, period)
+            if m.group(3):
+                end_hour, end_minute = int(m.group(3)), int(m.group(4))
+                if end_hour <= 24 and end_minute < 60:
+                    end_period = _clock_period(text, m.start(3)) or period
+                    return hour, minute, _apply_clock_period(end_hour, end_period), end_minute
+            return hour, minute, None, None
+    m = re.search(
+        r'(凌晨|早上|上午|中午|下午|傍晚|晚上|今晚|明晚|晚)?\s*'
+        r'(\d{1,2}|[一二三四五六七八九十两]{1,2})\s*[点时]'
+        r'(?:半|(\d{1,2})\s*分)?',
+        text)
+    if m:
+        hour = cn_hour(m.group(2))
+        if hour is None or hour > 24:
+            return None
+        minute = 30 if "半" in m.group(0) else int(m.group(3) or 0)
+        hour = _apply_clock_period(hour, m.group(1) or "")
+        return hour, minute, None, None
+    return None
+
+
+def _pending_is_deadline_like(item):
+    text = " ".join(str(item.get(key) or "") for key in ("title", "reason", "calendar")).lower()
+    if any(word in text for word in _PENDING_SPAN_WORDS):
+        return False
+    return any(word in text for word in _PENDING_POINT_WORDS)
+
+
+def resolve_pending_times(items, logs, now):
+    """Carry an extracted date+clock into the 待确认/需报名 review rows.
+
+    The board seeds its date picker from these fields; without them a row whose
+    chat said “本周三晚 18:40” would open on tomorrow 09:00.  Only a date *and*
+    a clock are used, and no time is invented when either is missing.
+    """
+    for item in items or []:
+        if not isinstance(item, dict):
+            continue
+        start = _pending_datetime(item.get("start"))
+        end = _pending_datetime(item.get("end"))
+        text = " ".join(str(item.get(key) or "") for key in ("title", "evidence"))
+        clock = _pending_clock(text)
+        if start is None and clock:
+            day = _pending_date(text, _pending_anchor_datetime(logs, item, now))
+            if day is not None:
+                start = dt.datetime.combine(day, dt.time(clock[0], clock[1]))
+        if start is None:
+            continue
+        if start.hour == 0 and start.minute == 0 and clock:
+            # The model only resolved the date; the original text has the clock.
+            start = start.replace(hour=clock[0], minute=clock[1])
+        if end is None:
+            if clock and clock[2] is not None:
+                end = start.replace(hour=clock[2], minute=clock[3])
+                if end <= start:
+                    end += dt.timedelta(days=1)
+            elif _pending_is_deadline_like(item):
+                end = start
+            else:
+                end = start + dt.timedelta(hours=2)
+        item["start"] = iso(start)
+        item["end"] = iso(end)
+    return items
+
+
+_VOLUNTARY_UNCERTAINTY_RE = re.compile(
+    r'无法确认[^，,。；;\n（）()]{0,12}(?:硬性|强制|必须参加|要求参加|自愿|需报名|需要报名)')
+_VOLUNTARY_SIGNAL_RE = re.compile(
+    r'需报名|需要报名|报名类|招募|招新|额满即止|名额有限|属于自愿|自愿参加'
+    r'|非学校硬性|非硬性|非强制|无需|不需要|不强制'
+    r'|分享会|宣讲会|交流会|自愿讲座|自愿比赛')
+
+
+def is_voluntary_reason(reason, title="", evidence=""):
+    """Is this review row a “需报名” activity rather than a pending one?
+
+    A row whose *time* is unclear can still be definitely voluntary
+    (“需报名且额满即止……无法确认具体日期”).  Only uncertainty about whether
+    it is mandatory keeps it in 待确认; the old code rejected any reason that
+    merely contained “无法确认”, which sent those activities to the wrong
+    board.
+    """
     text = reason or ""
-    if not text or "无法确认" in text:
+    if not text:
         return False
     if "按规则忽略" in text:
         return True
-    if re.search(r'非学校硬性|非硬性|自愿|无需|不需要|不强制', text):
-        return True
-    if re.search(r'学校硬性|必修|必须参加|硬性要求|教务|课程要求|班级通知|考试|作业|提交', text):
-        return False
-    return bool(re.search(r'需报名|报名类|招聘|社团招新|分享会|宣讲会|交流会|自愿讲座|自愿比赛', text))
+    # A definite “需报名/招募/自愿参加” anywhere in the reason, title or quoted
+    # message wins; a clause that is itself uncertain (“是否需报名”) is skipped.
+    for source in (text, title or "", evidence or ""):
+        for clause in re.split(r'[，,。；;\n（）()]', source):
+            if _VOLUNTARY_UNCERTAINTY_RE.search(clause):
+                continue
+            if _VOLUNTARY_SIGNAL_RE.search(clause):
+                return True
+    # No definite voluntary signal: uncertainty about the requirement keeps
+    # the row in 待确认 (e.g. “无法确认是否为学校硬性要求”).
+    for clause in re.split(r'[，,。；;\n（）()]', text):
+        if _VOLUNTARY_UNCERTAINTY_RE.search(clause):
+            return False
+    return False
 
 
 def normalize_candidates(raw, now, text):
@@ -823,7 +1074,7 @@ def normalize_candidates(raw, now, text):
                              "source": e.get("source", ""), "evidence": evidence,
                              "location": location, "note": board_note}
                     ddl_content = content
-                    ddl = {"title": f"⏰ {deadline_at:%H:%M}截止｜{ddl_content}", "content": ddl_content,
+                    ddl = {"title": ddl_title(ddl_content), "content": ddl_content,
                            "category": cat, "calendar": calendar_for(cat),
                            "kind": "ddl", "start": deadline_at, "end": deadline_at,
                            "explicit": explicit,
@@ -849,7 +1100,7 @@ def normalize_candidates(raw, now, text):
                     if deadline_at <= now: continue
                     start = deadline_at
                     end = deadline_at
-                    title = f"⏰ {deadline_at:%H:%M}截止｜{content}"
+                    title = ddl_title(content)
                     note = (e.get("note") or "").strip()
                 else:
                     word = (e.get("time_word") or "").strip()
@@ -867,7 +1118,7 @@ def normalize_candidates(raw, now, text):
                     if deadline_at <= now: continue
                     start = deadline_at
                     end = deadline_at
-                    title = f"⏰ {deadline_at:%H:%M}截止｜{content}"
+                    title = ddl_title(content)
                     note = "原文没有具体钟点，按当天 20:00 作为 DDL。"
                     if word:
                         note = f"原文仅写“{word}”，按当天 20:00 作为 DDL。"
@@ -939,7 +1190,7 @@ def _build_when_in_class_event(title, evidence, source, category, rule, extra_no
     end = rule['end']
     if kind == 'ddl':
         start = end = rule['start']
-        out_title = '⏰ %s截止｜%s' % (start.strftime('%H:%M'), content)
+        out_title = ddl_title(content)
         category = '作业'
     else:
         out_title = content
@@ -1082,7 +1333,7 @@ def repair_during_class_events(existing, now):
         if not rule or rule['kind'] != 'ddl' or rule['start'] <= now:
             continue
         new_start = rule['start']
-        new_title = '⏰ %s截止｜%s' % (new_start.strftime('%H:%M'), content)
+        new_title = ddl_title(content)
         if summary == new_title and abs((start - new_start).total_seconds()) < 60:
             continue
         try:
@@ -1150,7 +1401,7 @@ def extra_explicit_deadlines(text, sources, now):
             deadline_at = end.replace(second=0, microsecond=0)
             start = deadline_at
             end = deadline_at
-            out.append({"title":f"⏰ {deadline_at:%H:%M}截止｜{content}","content":content,
+            out.append({"title":ddl_title(content),"content":content,
                         "category":category,"calendar":calendar_for(category),"kind":"ddl",
                         "start":start,"end":end,"explicit":True,
                         "fingerprint":fingerprint(category,content,end.date().isoformat(),True),
@@ -1169,14 +1420,16 @@ def old_ddl_updates(events, now):
         if "截止" in s.split("｜")[0]: continue  # already new format
         day = as_dt(ev["start"])
         if not day: continue
-        content = clean_content(s)
+        # strip_schedule_prefix also removes word-only legacy prefixes such as
+        # “⏰ 提交｜” / “⏰ 20:00｜”, which clean_content never matched.
+        content = strip_schedule_prefix(s)
         m = re.search(r'(\d{1,2}):(\d{2})', s)
         if m:
             h, mi = int(m.group(1)), int(m.group(2))
             deadline_at = day.replace(hour=h, minute=mi, second=0, microsecond=0)
             start = deadline_at
             end = deadline_at
-            title = f"⏰ {h:02d}:{mi:02d}截止｜{content}"
+            title = ddl_title(content)
             note = "旧格式 DDL 事件，已按截止时刻规范化。"
         else:
             word_m = re.search(r'⏰\s*([^｜|]{1,12})[｜|]', s)
@@ -1184,7 +1437,7 @@ def old_ddl_updates(events, now):
             deadline_at = day.replace(hour=20,minute=0,second=0,microsecond=0)
             start = deadline_at
             end = deadline_at
-            title = f"⏰ {word}截止｜{content}"
+            title = ddl_title(content)
             note = f"旧格式 DDL 事件，原文仅写“{word}”，按默认20:00处理。"
         if end <= now: continue
         out.append({"event":ev,"title":title,"start":start,"end":end,"note":note,"content":content,
@@ -1390,19 +1643,16 @@ def main():
                 updated.append({"title":o["title"],"calendar":o["event"]["calendar"],"start":iso(o["start"]),"end":iso(o["end"]),"location":clean_location(o["event"].get("location")),"alarms":alarms,"alarm_note":alarm_note})
             except Exception as exc:
                 skipped.append({"title":o["title"],"reason":"旧格式更新失败: "+str(exc)})
-    # OCR/evidence may contain a concrete time even when the model's pending
-    # object omitted it. Fill it so the review window can show it directly.
-    for p in pending:
-        if p.get("start"): continue
-        ev = p.get("evidence","") or ""
-        m = re.search(r'(\d{1,2})月(\d{1,2})日(?:（[^）]*）)?\s*(\d{1,2}):(\d{2})\s*[-—至~]\s*(\d{1,2}):(\d{2})', ev)
-        if m:
-            mo,da,h1,m1,h2,m2=map(int,m.groups())
-            try:
-                p["start"]=iso(now.replace(month=mo,day=da,hour=h1,minute=m1,second=0,microsecond=0))
-                p["end"]=iso(now.replace(month=mo,day=da,hour=h2,minute=m2,second=0,microsecond=0))
-            except Exception: pass
-    voluntary_pending = [p for p in pending if is_voluntary_reason(p.get("reason", ""))]
+    # OCR/evidence may contain a concrete date and clock even when the model's
+    # pending object omitted them (or only quoted “本周三晚 18:40”).  Fill the
+    # review rows before splitting them so both 待确认 and 需报名 open on the
+    # extracted time instead of the board's tomorrow-09:00 default.
+    pending = resolve_pending_times(pending, logs, now)
+    skipped = resolve_pending_times(skipped, logs, now)
+    voluntary_pending = [p for p in pending
+                         if is_voluntary_reason(p.get("reason", ""),
+                                                p.get("title", ""),
+                                                p.get("evidence", ""))]
     if voluntary_pending:
         pending = [p for p in pending if p not in voluntary_pending]
         # Keep evidence/location so the 报名类活动 card can re-review time,
@@ -1439,6 +1689,9 @@ def main():
             return result
         pending = merge(old_pending, pending, lambda x: normalized_title(x.get("title", "")))
         skipped = merge(old_skipped, skipped, lambda x: normalized_title(x.get("title", "")) + "|" + (x.get("reason") or ""))
+        # Older rows merged back in may predate the time carry-over.
+        pending = resolve_pending_times(pending, logs, now)
+        skipped = resolve_pending_times(skipped, logs, now)
 
     today_date=now.date()
     tomorrow_date=(now+dt.timedelta(days=1)).date()

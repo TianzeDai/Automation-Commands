@@ -37,14 +37,15 @@ enum SettingsTab: String, CaseIterable, Identifiable {
 }
 
 struct SettingsView: View {
-    @State private var selectedTab: SettingsTab = .general
+    /// 当前分区由 `AppModel` 持有：没有密钥时的「去配置」可以直接切到 AI 页。
+    @EnvironmentObject private var model: AppModel
 
     private let windowWidth: CGFloat = 760
     private let maximumHeight: CGFloat = 620
     private let minimumHeight: CGFloat = 160
 
     var body: some View {
-        TabView(selection: $selectedTab) {
+        TabView(selection: $model.settingsTab) {
             pane(.general, title: String(localized: "通用"), icon: "gearshape") {
                 GeneralSettingsPane()
             }
@@ -72,7 +73,7 @@ struct SettingsView: View {
     }
 
     private var fallbackHeight: CGFloat {
-        switch selectedTab {
+        switch model.settingsTab {
         case .general: return 300
         case .automation: return maximumHeight
         case .ai: return 470
@@ -351,9 +352,12 @@ struct AutomationSettingsPane: View {
             SettingsDivider()
             SettingsRow(String(localized: "AI 识别网页"),
                         subtitle: String(localized: "用隐藏浏览器读取页面，再由 AI 提取任意格式的课表；关闭则走教务系统接口。")) {
-                Toggle("", isOn: $model.courseImportUseAI)
-                    .labelsHidden()
-                    .toggleStyle(.switch)
+                Toggle("", isOn: Binding(
+                    get: { model.courseImportUseAI },
+                    set: { model.setCourseImportUseAI($0) }
+                ))
+                .labelsHidden()
+                .toggleStyle(.switch)
             }
             SettingsDivider()
             TextField("开学第一周周一", text: $model.courseImportWeekStart, prompt: Text("2026-08-31"))

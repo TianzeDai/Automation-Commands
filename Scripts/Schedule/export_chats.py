@@ -11,6 +11,7 @@ from pathlib import Path
 import uia
 
 ROOT = Path(__file__).resolve().parent
+STATE_DIR = Path.home() / "Documents/auto-command/data"
 APPS = {
     "wechat": {"owner": "微信", "bundle": "wechat", "name": "微信"},
     "qq": {"owner": "QQ", "bundle": "qq", "name": "QQ"},
@@ -22,7 +23,7 @@ SKIP_KEYWORDS = []
 PROGRESS_PATH = None
 LOGIN_TIMEOUT = 120
 # 无人值守登录时，先在后景点登录键；这么多次/秒都点不成功才请 UI 把窗口提到前台。
-MANUAL_LOGIN_GRACE = 8
+MANUAL_LOGIN_GRACE = 15
 # wait_for_login 是否请求过“手动登录”（之后需要收尾隐藏）。
 LOGIN_MANUAL_USED = False
 # 无人值守：截图/OCR 不激活窗口；点击和滚动通过后台事件注入完成，
@@ -33,6 +34,7 @@ FOCUS_SWITCHES = 0
 RESTORE_STATE_PATH = None
 RESTORE_OWNER = ""
 BG_SESSION = None  # (pid, windowID, frame) for the active background input session
+PARKED_WINDOWS = {}  # app_key -> winmove park state (windows are offscreen but visible)
 
 
 def _install_stop_handlers():
@@ -40,6 +42,11 @@ def _install_stop_handlers():
     def _stop(signum, frame):
         try:
             stop_bg_session()
+        except Exception:
+            pass
+        try:
+            for _app_key in list(PARKED_WINDOWS):
+                _restore_windows(_app_key)
         except Exception:
             pass
         try:
@@ -371,7 +378,7 @@ def _safe_login_click(app_key, data, win):
     return True
 
 
-def _background_login_click(data, win):
+def _background_login_click(data, win, app_key=""):
     """Click a login button inside the target window without activating it.
 
     Unattended runs must keep every chat window in the background, so the
@@ -384,11 +391,15 @@ def _background_login_click(data, win):
     if point is None:
         return False
     pid, wid, frame = win["pid"], win["id"], _frame(win)
+    if app_key:
+        _show_for_input(app_key)
     start_bg_session(pid, wid, frame)
     try:
         return uia.bg_click(pid, wid, point[0], point[1], frame)
     finally:
         stop_bg_session()
+        if app_key:
+            _hide_after_input(app_key)
 
 
 def _try_login_click(app_key, data, win, manual):
@@ -398,7 +409,7 @@ def _try_login_click(app_key, data, win, manual):
     while the login window has been raised for the user to operate.
     """
     if UNATTENDED and not manual:
-        return _background_login_click(data, win)
+        return _background_login_click(data, win, app_key)
     return _safe_login_click(app_key, data, win)
 
 
@@ -454,6 +465,9 @@ def wait_for_login(app_key, timeout, outdir):
     while time.time() < deadline:
         now = time.time()
         if UNATTENDED:
+            # 登录面板也不留在屏幕上：需要用户手动扫码时才由 UI 抬到前台。
+            if not manual:
+                _keep_hidden(app_key)
             main = background_window(app_key)
             panel = find_login_window(app_key, owner, onscreen_only=False)
         else:
@@ -496,6 +510,9 @@ def wait_for_login(app_key, timeout, outdir):
                 manual = True
                 LOGIN_MANUAL_USED = True
                 clicked = 0
+                # Give the panel back its on-screen position before the UI
+                # raises it; background attempts have had their chance.
+                _restore_windows(app_key, show_after=True)
                 set_progress("login-manual", app_key, app["name"], "",
                              remaining=max(0, int(deadline - now)))
         if not saw_window and now > appear_deadline:
@@ -566,16 +583,228 @@ def chat_rows(data, win, now, cutoff):
     return rows
 
 
-def visible_title(data, win):
+_TITLE_CHROME = {
+    '搜索', '群公告', '编辑个性签名', '通讯录', '消息', '联系人', '空间', '频道',
+    '文件传输助手', '收藏', '朋友圈', '公众号', '公告', '+', '十', 'Q',
+}
+
+
+def chat_title(data):
+    """Name of the opened conversation, taken from the window's header band.
+
+    The chat list truncates long group names (“示例课程 周…” / “示例学院2026级年.”)
+    so a skip keyword often only matches the full title shown after opening the
+    conversation.  Header lines live in the top strip; the list rows and the
+    timestamp column below it must not be mistaken for the title.
+    """
     W, H = data.get("width", 0), data.get("height", 0)
-    lines = [l for l in data.get("lines", []) if l["x"] > W * 0.25 and l["y"] < H * 0.12 and l["h"] > 20]
-    if not lines: return None
-    lines.sort(key=lambda l: (l["y"], -l["w"] * l["h"]))
-    return lines[0]["text"]
+    if not W or not H:
+        return None
+    header = []
+    for line in data.get("lines", []):
+        text = (line.get("text") or "").strip()
+        if not text or line.get("h", 0) < 10:
+            continue
+        if line.get("y", 0) > H * 0.12:
+            continue
+        x = line.get("x", 0)
+        if x < W * 0.20 or x > W * 0.88:
+            continue
+        if text in _TITLE_CHROME or re.fullmatch(r'\d{1,2}[:：]\d{2}', text):
+            continue
+        header.append(line)
+    if not header:
+        return None
+    # The title is the tallest header run; icons and unread badges sort after.
+    header.sort(key=lambda line: (-line.get("h", 0), line.get("y", 0), line.get("x", 0)))
+    title = header[0]["text"].strip()
+    # QQ shows the member count after the name: “示例社团 (100)”.
+    title = re.sub(r'\s*[（(]\s*\d+\s*[）)]\s*$', '', title).strip()
+    return title or None
+
+
+def visible_title(data, win=None):
+    return chat_title(data)
 
 
 def _frame(win):
     return (win["x"], win["y"], win["w"], win["h"])
+
+
+def _user_is_using(app_key):
+    """用户此刻是不是正在用这个聊天 App（前台且刚刚有操作）。"""
+    return (uia.frontmost() == APPS[app_key]["owner"] and uia.idle_seconds() < 2.0)
+
+
+def _keep_hidden(app_key):
+    """Unattended: put a chat app back out of sight before the next capture.
+
+    Hiding a window that was already open is required too: 无人值守 means the
+    selected chat apps are not left on screen for the whole run, not only the
+    ones that happened to be closed.  An App the user is actively using is left
+    alone.  A parked app is already invisible but must stay visible to the
+    WindowServer for screenshots, so it is never hidden here.
+    """
+    if not UNATTENDED or app_key in PARKED_WINDOWS:
+        return False
+    try:
+        if uia.app_state(app_key) == "hidden":
+            return False
+        if _user_is_using(app_key):
+            return False
+        if uia.hide_app(app_key):
+            return True
+        # App 可能正在做自己的窗口动画，稍等再收一次。
+        time.sleep(0.25)
+        if uia.app_state(app_key) == "hidden":
+            return False
+        return uia.hide_app(app_key)
+    except Exception:
+        return False
+
+
+def _park_state_path(app_key):
+    return STATE_DIR / f".parked_{app_key}.json"
+
+
+def _park_windows(app_key):
+    """Move the app's windows just off the top of the screen, then unhide.
+
+    The window remains a normal composited window (screenshots and background
+    clicks work) but every pixel is hidden behind the menu bar.  Moving while
+    hidden and only then unhiding avoids a flash at the old position.
+    """
+    if not UNATTENDED or app_key in PARKED_WINDOWS:
+        return
+    # Hide first: the move must never be visible, and the app must stay
+    # completely hidden except for the brief offscreen clicks/scrolling.
+    try:
+        if uia.app_state(app_key) == "visible":
+            uia.hide_app(app_key)
+            time.sleep(0.1)
+    except Exception:
+        pass
+    state_path = _park_state_path(app_key)
+    # A previous run may have been force-killed while this app was parked;
+    # put the window back before parking it again so positions never drift.
+    if state_path.exists():
+        try:
+            uia.restore_app(app_key, state_path.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+        try:
+            state_path.unlink()
+        except OSError:
+            pass
+    state = uia.park_app(app_key)
+    if not state:
+        return
+    PARKED_WINDOWS[app_key] = state
+    try:
+        state_path.parent.mkdir(parents=True, exist_ok=True)
+        state_path.write_text(state, encoding="utf-8")
+    except OSError:
+        pass
+    # Move first, then unhide: the window appears at the parked position
+    # (1px behind the primary menu bar), never at its old location.
+    try:
+        if uia.app_state(app_key) != "visible":
+            uia.show_app(app_key)
+        time.sleep(0.35)
+    except Exception:
+        pass
+
+
+def _show_for_input(app_key):
+    """Unhide a parked app just long enough to receive a click/scroll."""
+    if not UNATTENDED or app_key not in PARKED_WINDOWS:
+        return
+    try:
+        if uia.app_state(app_key) != "visible":
+            uia.show_app(app_key)
+            time.sleep(0.6)
+    except Exception:
+        pass
+
+
+def _hide_after_input(app_key):
+    """No-op while a parked app is active.
+
+    The window stays visible to WindowServer at the parked (offscreen)
+    position for the whole app extraction.  Hiding/unhiding between chats
+    made subsequent injected clicks unreliable; the window is invisible to
+    the user anyway.
+    """
+    return
+
+
+def _same_window(left, right):
+    return (left.get("title") == right.get("title")
+            and abs(left.get("w", 0) - right.get("w", 0)) < 2
+            and abs(left.get("h", 0) - right.get("h", 0)) < 2)
+
+
+def _park_new_windows(app_key):
+    """Park windows the app created after the initial parking.
+
+    QQ can pop a separate window while a chat loads; without this it would
+    appear on screen even though the main window is parked.
+    """
+    if not UNATTENDED or app_key not in PARKED_WINDOWS:
+        return
+    state = uia.park_app(app_key)
+    if not state:
+        return
+    try:
+        old = json.loads(PARKED_WINDOWS[app_key])
+        new = json.loads(state)
+    except Exception:
+        return
+    merged = list(old)
+    for entry in new:
+        if any(_same_window(entry, existing) for existing in merged):
+            continue
+        merged.append(entry)
+    PARKED_WINDOWS[app_key] = json.dumps(merged, ensure_ascii=False)
+    try:
+        _park_state_path(app_key).write_text(PARKED_WINDOWS[app_key], encoding="utf-8")
+    except OSError:
+        pass
+
+
+def _restore_windows(app_key, show_after=False):
+    """Move parked windows back to their original positions while hidden."""
+    state = PARKED_WINDOWS.pop(app_key, None)
+    state_path = _park_state_path(app_key)
+    try:
+        if uia.app_state(app_key) == "visible":
+            uia.hide_app(app_key)
+            time.sleep(0.1)
+    except Exception:
+        pass
+    if not state:
+        try:
+            if state_path.exists():
+                uia.restore_app(app_key, state_path.read_text(encoding="utf-8"))
+                state_path.unlink()
+        except Exception:
+            pass
+    else:
+        try:
+            uia.restore_app(app_key, state)
+            time.sleep(0.2)
+        except Exception:
+            pass
+        try:
+            state_path.unlink()
+        except OSError:
+            pass
+    if show_after:
+        try:
+            uia.show_app(app_key)
+            time.sleep(0.2)
+        except Exception:
+            pass
 
 
 def _background_ready(win):
@@ -608,6 +837,12 @@ def _with_visible(app_key, action):
     """
     if not UNATTENDED:
         return action()
+    if app_key in PARKED_WINDOWS:
+        _show_for_input(app_key)
+        try:
+            return action()
+        finally:
+            _hide_after_input(app_key)
     was_hidden = uia.app_state(app_key) == "hidden"
     if was_hidden:
         uia.show_app(app_key)
@@ -622,7 +857,66 @@ def _with_visible(app_key, action):
                 pass
 
 
+def _row_name_core(name):
+    """List-row label without the time OCR appends after it."""
+    s = (name or "").strip()
+    return re.sub(
+        r'(?:昨天|今天|前天|星期[一二三四五六日天]|周[一二三四五六日天]|\d{1,2}[-/]\d{1,2})?'
+        r'\s*\d{1,2}[:：]\d{2}\s*$', '', s)
+
+
+def _title_matches_row(title, name):
+    """Is the opened chat header plausibly the row we just clicked?
+
+    A click delivered to a hidden window can silently do nothing, leaving the
+    previous conversation on screen.  Only a title that clearly belongs to the
+    row lets the caller trust it — and only then may a skip keyword be used.
+    """
+    full = _compact(title)
+    row = _compact(_row_name_core(name))
+    if not full or not row:
+        return True
+    if row in full or full in row:
+        return True
+    if len(row) >= 2 and full.startswith(row[:max(2, len(row) - 1)]):
+        return True
+    grams = [row[i:i + 2] for i in range(0, max(1, len(row) - 1))]
+    hits = sum(1 for gram in grams if gram in full)
+    return hits >= max(1, (len(grams) + 1) // 2)
+
+
+def _same_row_name(left, right):
+    a = _compact(_row_name_core(left))
+    b = _compact(_row_name_core(right))
+    return bool(a and b) and (a == b or a in b or b in a)
+
+
+def _locate_row_click(win, wid, row_name, shot_path):
+    """Re-read the list and return the current screen point of one row.
+
+    Opening a conversation can scroll the chat list (QQ keeps the selected
+    chat visible), so the y captured for page 1 is stale by the time the next
+    row is clicked.  Re-locating immediately before the click prevents opening
+    the previous chat again.
+    """
+    try:
+        if not uia.capture(wid, str(shot_path)):
+            return None
+        data = uia.ocr(str(shot_path))
+        if data.get("width"):
+            win["scale"] = data["width"] / win["w"]
+        now = datetime.datetime.now()
+        for candidate in chat_rows(data, win, now, now - datetime.timedelta(hours=48)):
+            if _same_row_name(candidate["name"], row_name):
+                return (win["x"] + candidate["x"] / win["scale"],
+                        win["y"] + candidate["y"] / win["scale"])
+    except Exception:
+        return None
+    return None
+
+
 def save_chat(app_key, index, row, wid, win, outdir, cutoff, max_scrolls):
+    _park_new_windows(app_key)
     if _background_ready(win):
         pid = win["pid"]
         frame = _frame(win)
@@ -645,81 +939,139 @@ def _save_chat_active(app_key, index, row, wid, win, outdir, cutoff, max_scrolls
     set_progress("chat", app_key, APPS[app_key]["name"], row.get("name", ""))
     chat_dir = outdir / app_key / f"chat_{index:02d}"
     chat_dir.mkdir(parents=True, exist_ok=True)
-    # click the chat-list row on its left side
-    click_x = win["x"] + row.get("x", win["w"] * 0.13) / win.get("scale", 2.0)
-    click_y = win["y"] + row["y"] / (win.get("scale", 2.0))
-    if background:
-        # 先完全隐藏着点：隐藏窗口如果能收到后台点击就完全不出现窗口。
-        uia.bg_click(win["pid"], wid, click_x, click_y, _frame(win))
-    else:
-        uia.click(click_x, click_y, 1)
-    time.sleep(2.5)
-    shot = chat_dir / "shot.png"
-    if not uia.capture(wid, str(shot)):
-        return {"name": row["name"], "time": row["time"].isoformat(), "error": "capture failed"}
-    data = uia.ocr(str(shot))
-    title = visible_title(data, win) or row["name"]
-    pane = [l for l in data.get("lines", []) if l["x"] > data.get("width", 0) * 0.30]
-    if len("\n".join(l["text"] for l in pane).strip()) < 20:
-        # 内容没变化：隐藏状态下这次点击没生效，临时取消隐藏（不激活、
-        # 不抢前台）再点一次，然后立刻隐藏。
+    # 一个会话最多“短暂可见”一次：部分 App（尤其是微信）在隐藏状态下收不到
+    # 注入的点击/滚轮，需要把窗口放出来（不激活、不抢前台）才能切换会话；
+    # 处理完立刻收回，读取和滚动都先尝试完全隐藏着做。
+    revealed = False
+
+    def reveal():
+        nonlocal revealed
+        if not background or revealed:
+            return
+        if app_key in PARKED_WINDOWS:
+            _show_for_input(app_key)
+            revealed = True
+            return
+        if uia.app_state(app_key) == "hidden":
+            uia.show_app(app_key)
+            time.sleep(0.6)
+            revealed = True
+
+    try:
+        # click the chat-list row on its left side
+        click_x = win["x"] + row.get("x", win["w"] * 0.13) / win.get("scale", 2.0)
+        click_y = win["y"] + row["y"] / (win.get("scale", 2.0))
+        # Hidden windows receive no injected clicks; unhide only for the
+        # click itself, with the window parked off the primary screen.
+        _show_for_input(app_key)
+        located = _locate_row_click(win, wid, row["name"], chat_dir / "list.png")
+        if located:
+            click_x, click_y = located
         if background:
-            _with_visible(app_key, lambda: uia.bg_click(win["pid"], wid, click_x, click_y, _frame(win)))
+            uia.bg_click(win["pid"], wid, click_x, click_y, _frame(win))
         else:
             uia.click(click_x, click_y, 1)
-        time.sleep(2.0)
-        uia.capture(wid, str(shot))
+        # Give the chat time to render, while repeatedly parking any separate
+        # window the click may have opened (so it cannot stay on screen).
+        for _ in range(15):
+            time.sleep(0.2)
+            _park_new_windows(app_key)
+        # Keep the (parked, offscreen) window visible for the screenshot:
+        # ScreenCaptureKit can read hidden windows, but a just-switched QQ
+        # chat has not rendered its new content until the window is visible.
+        shot = chat_dir / "shot.png"
+        if not uia.capture(wid, str(shot)):
+            return {"name": row["name"], "time": row["time"].isoformat(), "error": "capture failed"}
         data = uia.ocr(str(shot))
-        title = visible_title(data, win) or row["name"]
+        title = chat_title(data) or row["name"]
         pane = [l for l in data.get("lines", []) if l["x"] > data.get("width", 0) * 0.30]
-    (chat_dir / "frame_00.txt").write_text("\n".join(l["text"] for l in pane), encoding="utf-8")
-    # Scroll the message pane upward until the 24h cutoff, using the existing
-    # scroll_chat helper (it captures progressively older frames).
-    try:
-        import scroll_chat
-        x = win["x"] + win["w"] * 0.70
-        y = win["y"] + win["h"] * 0.60
-        xmin = data.get("width", 0) * 0.30
-        if background:
-            hidden_scroll = lambda: uia.bg_scroll(win["pid"], wid, x, y, _frame(win), -4, 1)
-            frames = scroll_chat.run(wid, str(chat_dir / "scroll"), cutoff.isoformat(),
-                                     x=x, y=y, dy=450, max_scrolls=max_scrolls,
-                                     xmin=xmin, scroll_fn=hidden_scroll)
-            if _scroll_stalled(frames, cutoff):
-                # 隐藏时滚轮没生效：临时取消隐藏（不激活、不抢前台）重滚。
-                visible_scroll = lambda: _with_visible(
-                    app_key, lambda: uia.bg_scroll(win["pid"], wid, x, y, _frame(win), -4, 1))
-                scroll_chat.run(wid, str(chat_dir / "scroll"), cutoff.isoformat(),
-                                x=x, y=y, dy=450, max_scrolls=max_scrolls,
-                                xmin=xmin, scroll_fn=visible_scroll)
-        else:
-            keep_going = (lambda: uia.idle_seconds() >= 1.0) if UNATTENDED else None
-            scroll_chat.run(wid, str(chat_dir / "scroll"), cutoff.isoformat(), x=x, y=y, dy=450,
-                            max_scrolls=max_scrolls, xmin=xmin, keep_going=keep_going)
-    except Exception as e:
-        (chat_dir / "scroll_error.txt").write_text(str(e), encoding="utf-8")
-    texts = []
-    for p in sorted(chat_dir.glob("frame_*.txt")):
-        texts.append(p.read_text(encoding="utf-8"))
-    for p in sorted(chat_dir.glob("scroll/f*.txt")):
-        texts.append(p.read_text(encoding="utf-8"))
-    transcript = "\n\n".join(texts)
-    (chat_dir / "transcript.txt").write_text(transcript, encoding="utf-8")
-    meta = {
-        "app": APPS[app_key]["name"],
-        "chat": title,
-        "list_name": row["name"],
-        "last_activity": row["time"].isoformat(),
-        "cutoff": cutoff.isoformat(),
-        "transcript_chars": len(transcript),
-        "source": "screen-ocr",
-    }
-    (chat_dir / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
-    # Keep only the transcript and metadata; raw screenshots are dev artifacts.
-    shutil.rmtree(chat_dir / "scroll", ignore_errors=True)
-    for p in chat_dir.glob("shot.png"): p.unlink(missing_ok=True)
-    for p in chat_dir.glob("frame_*.txt"): p.unlink(missing_ok=True)
-    return meta
+        # 隐藏窗口的点击可能根本没生效，画面还停在上一个会话；只按“内容为空”
+        # 判断会漏掉这种情况，所以再用完整标题和列表行名核对一次。
+        if len("\n".join(l["text"] for l in pane).strip()) < 20 or not _title_matches_row(title, row["name"]):
+            # 内容没变化或标题不是这一行：放出来重点一次；窗口留到本会话
+            # 处理结束，避免滚动时反复闪。
+            if background:
+                reveal()
+                located = _locate_row_click(win, wid, row["name"], chat_dir / "list.png")
+                if located:
+                    click_x, click_y = located
+                uia.bg_click(win["pid"], wid, click_x, click_y, _frame(win))
+            else:
+                uia.click(click_x, click_y, 1)
+            for _ in range(15):
+                time.sleep(0.2)
+                _park_new_windows(app_key)
+            uia.capture(wid, str(shot))
+            data = uia.ocr(str(shot))
+            title = chat_title(data) or row["name"]
+            pane = [l for l in data.get("lines", []) if l["x"] > data.get("width", 0) * 0.30]
+        title_confident = _title_matches_row(title, row["name"])
+        # 会话列表里的群名会被截断（“示例学院2026级年.”），只有打开后的完整
+        # 标题才能可靠地匹配“不读取的群聊关键词”。命中就立刻退出，不滚动。
+        if title_confident and len("\n".join(l["text"] for l in pane).strip()) >= 20 and should_skip_chat(app_key, title):
+            shutil.rmtree(chat_dir, ignore_errors=True)
+            set_progress("app", app_key, APPS[app_key]["name"], "")
+            return {"name": title, "list_name": row.get("name", ""),
+                    "time": row["time"].isoformat(),
+                    "skipped": "跳过关键词群聊",
+                    "skip_reason": "完整群名命中不读取关键词"}
+        (chat_dir / "frame_00.txt").write_text("\n".join(l["text"] for l in pane), encoding="utf-8")
+        # Scroll the message pane upward until the 24h cutoff, using the existing
+        # scroll_chat helper (it captures progressively older frames).
+        try:
+            import scroll_chat
+            x = win["x"] + win["w"] * 0.70
+            y = win["y"] + win["h"] * 0.60
+            xmin = data.get("width", 0) * 0.30
+            if background:
+                _show_for_input(app_key)
+                hidden_scroll = lambda: uia.bg_scroll(win["pid"], wid, x, y, _frame(win), -4, 1)
+                frames = scroll_chat.run(wid, str(chat_dir / "scroll"), cutoff.isoformat(),
+                                         x=x, y=y, dy=450, max_scrolls=max_scrolls,
+                                         xmin=xmin, scroll_fn=hidden_scroll)
+                if _scroll_stalled(frames, cutoff):
+                    # 隐藏时滚轮没生效：这个会话放出来后再滚，处理完统一收回。
+                    reveal()
+                    scroll_chat.run(wid, str(chat_dir / "scroll"), cutoff.isoformat(),
+                                    x=x, y=y, dy=450, max_scrolls=max_scrolls,
+                                    xmin=xmin, scroll_fn=hidden_scroll)
+            else:
+                keep_going = (lambda: uia.idle_seconds() >= 1.0) if UNATTENDED else None
+                scroll_chat.run(wid, str(chat_dir / "scroll"), cutoff.isoformat(), x=x, y=y, dy=450,
+                                max_scrolls=max_scrolls, xmin=xmin, keep_going=keep_going)
+        except Exception as e:
+            (chat_dir / "scroll_error.txt").write_text(str(e), encoding="utf-8")
+        texts = []
+        for p in sorted(chat_dir.glob("frame_*.txt")):
+            texts.append(p.read_text(encoding="utf-8"))
+        for p in sorted(chat_dir.glob("scroll/f*.txt")):
+            texts.append(p.read_text(encoding="utf-8"))
+        transcript = "\n\n".join(texts)
+        (chat_dir / "transcript.txt").write_text(transcript, encoding="utf-8")
+        meta = {
+            "app": APPS[app_key]["name"],
+            "chat": title,
+            "list_name": row["name"],
+            "last_activity": row["time"].isoformat(),
+            "cutoff": cutoff.isoformat(),
+            "transcript_chars": len(transcript),
+            "source": "screen-ocr",
+        }
+        (chat_dir / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+        # Keep only the transcript and metadata; raw screenshots are dev artifacts.
+        shutil.rmtree(chat_dir / "scroll", ignore_errors=True)
+        for p in chat_dir.glob("shot.png"): p.unlink(missing_ok=True)
+        for p in chat_dir.glob("frame_*.txt"): p.unlink(missing_ok=True)
+        return meta
+    finally:
+        if app_key in PARKED_WINDOWS:
+            _hide_after_input(app_key)
+            _park_new_windows(app_key)
+        elif revealed and not _user_is_using(app_key):
+            try:
+                uia.hide_app(app_key)
+            except Exception:
+                pass
 
 
 def _export_app(app_key, outdir, now, cutoff, max_chats, max_scrolls, dry, max_pages=8, login_timeout=None):
@@ -748,8 +1100,10 @@ def _export_app(app_key, outdir, now, cutoff, max_chats, max_scrolls, dry, max_p
             # ~20s, in fixed steps so tests that stub sleep stay instant.
             # 登录面板（微信/企业微信约 280pt 宽）比聊天主窗口小，等不到
             # 400pt 的主窗口时也要立刻进入登录流程，别让用户干等 20 秒。
-            for _ in range(33):
-                time.sleep(0.6)
+            # 20s, in 0.2s steps so a login panel is parked as soon as it
+            # appears instead of staying visible for half a second.
+            for _ in range(100):
+                time.sleep(0.2)
                 w = background_window(app_key)
                 if w:
                     break
@@ -757,6 +1111,16 @@ def _export_app(app_key, outdir, now, cutoff, max_chats, max_scrolls, dry, max_p
                     break
     else:
         w = focus_app(app_key)
+    # 无人值守：把窗口移到屏幕顶端只留 1px（藏在菜单栏后），窗口仍是正常
+    # 可见窗口，截图/后台点击都可靠，但用户看不到内容。先移动再 unhide，
+    # 所以隐藏的 App 不会在旧位置闪一下。
+    if UNATTENDED and not dry:
+        _park_windows(app_key)
+        fresh = background_window(app_key)
+        if fresh:
+            w = fresh
+    elif UNATTENDED:
+        _keep_hidden(app_key)
     shot = outdir / app_key / "window.png"
     data = None
     if w:
@@ -773,6 +1137,22 @@ def _export_app(app_key, outdir, now, cutoff, max_chats, max_scrolls, dry, max_p
                     break
             time.sleep(1.5)
     readable = bool(data and data.get("lines"))
+    if UNATTENDED and w and not readable and shot.exists():
+        # 个别 App 隐藏时截不到画面：短暂取回可见状态读一次，读完立即收回；
+        # 仍然读不到才按权限/未登录处理。
+        uia.show_app(app_key)
+        time.sleep(0.3)
+        for _ in range(3):
+            if uia.capture(w["id"], str(shot)):
+                data = uia.ocr(str(shot))
+                if data.get("width"):
+                    w["scale"] = data["width"] / w["w"]
+                if data.get("lines"):
+                    break
+            time.sleep(1.0)
+        _hide_after_input(app_key)
+        _keep_hidden(app_key)
+        readable = bool(data and data.get("lines"))
     if w and not readable and w.get("w", 0) >= 700 and w.get("h", 0) >= 500:
         # A large chat window whose text cannot be read usually means the
         # screen-recording permission is missing, not that the user logged out.
@@ -813,6 +1193,13 @@ def _export_app(app_key, outdir, now, cutoff, max_chats, max_scrolls, dry, max_p
         # finished even if this app happens to have no recent chats.
         set_progress("app", app_key, app_name, "")
         manual_login = LOGIN_MANUAL_USED
+        if UNATTENDED:
+            # 手动登录时窗口被抬回前台；登录完成继续读取前重新停放到屏幕外。
+            _park_windows(app_key)
+            fresh = background_window(app_key)
+            if fresh:
+                w.update({key: fresh[key] for key in ("x", "y", "w", "h", "pid", "id")
+                          if key in fresh})
     if app_key == "wecom":
         # The WeCom window can open on the WorkBuddy/workbench page. Click the
         # left-side 消息 entry so the chat list is visible before OCR.
@@ -842,15 +1229,45 @@ def _export_app(app_key, outdir, now, cutoff, max_chats, max_scrolls, dry, max_p
     # Every app remembers its list scroll position. Reset to the newest
     # conversation before starting, otherwise a previously opened app can
     # begin halfway down the list and export zero "recent" chats.
-    if _background_ready(w):
-        start_bg_session(w["pid"], w["id"], _frame(w))
-        try:
-            for _ in range(6):
-                uia.bg_scroll(w["pid"], w["id"], w["x"] + w["w"] * 0.22,
-                              w["y"] + w["h"] * 0.50, _frame(w), 8, 1)
-                time.sleep(0.15)
-        finally:
-            stop_bg_session()
+    initial_rows = chat_rows(data, w, now, cutoff) if data else []
+    if _background_ready(w) and not initial_rows:
+        # 隐藏着把列表滚回最新。先向下滚一点，确认隐藏窗口真的能收到滚轮：
+        # 如果“没变化”只是因为本来就在顶部，就不该把窗口放出来。只有确认
+        # 滚轮无效、列表又明显不止一屏时，才短暂取消隐藏重滚一次。
+        # 列表已经能看到 24h 内的会话时不做这次滚动：滚动惯性会让刚 OCR
+        # 到的行位置整体偏移，随后点击就会点到隔壁会话。
+        def scroll_list(direction, times):
+            _show_for_input(app_key)
+            start_bg_session(w["pid"], w["id"], _frame(w))
+            try:
+                for _ in range(times):
+                    uia.bg_scroll(w["pid"], w["id"], w["x"] + w["w"] * 0.22,
+                                  w["y"] + w["h"] * 0.50, _frame(w), direction, 1)
+                    time.sleep(0.15)
+            finally:
+                stop_bg_session()
+                _hide_after_input(app_key)
+
+        before_reset = uia.digest(str(shot)) if shot.exists() else None
+        scroll_list(-8, 3)
+        time.sleep(0.4)
+        down_moved = uia.capture(w["id"], str(shot)) and before_reset != uia.digest(str(shot))
+        scroll_list(8, 10)
+        time.sleep(0.4)
+        if UNATTENDED and not down_moved and uia.app_state(app_key) == "hidden":
+            visible_rows = chat_rows(data, w, now, cutoff) if data else []
+            if len(visible_rows) > 5:
+                uia.show_app(app_key)
+                time.sleep(0.5)
+                try:
+                    scroll_list(8, 10)
+                    time.sleep(0.5)
+                finally:
+                    if not _user_is_using(app_key):
+                        try:
+                            uia.hide_app(app_key)
+                        except Exception:
+                            pass
     else:
         allowed, previous = begin_focus(app_key)
         if allowed:
@@ -860,11 +1277,15 @@ def _export_app(app_key, outdir, now, cutoff, max_chats, max_scrolls, dry, max_p
                     time.sleep(0.15)
             finally:
                 end_focus(previous)
-    time.sleep(0.5)
+    time.sleep(1.2)
+    if UNATTENDED:
+        _keep_hidden(app_key)
+        _park_new_windows(app_key)
     uia.capture(w["id"], str(shot))
     data = uia.ocr(str(shot))
     (outdir / app_key / "window_ocr.json").write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
     results = []
+    skipped_chats = []
     seen = set()
     rows_seen = 0
     direction = -600  # wheel down: toward older conversations in the list
@@ -891,7 +1312,11 @@ def _export_app(app_key, outdir, now, cutoff, max_chats, max_scrolls, dry, max_p
             print(f"  {rows_seen:02d} {row['name']} {row['time']:%m-%d %H:%M}", flush=True)
             if dry: continue
             try:
-                results.append(save_chat(app_key, rows_seen, row, w["id"], w, outdir, cutoff, max_scrolls))
+                result = save_chat(app_key, rows_seen, row, w["id"], w, outdir, cutoff, max_scrolls)
+                results.append(result)
+                if result.get("skipped"):
+                    skipped_chats.append(result.get("name", ""))
+                    print(f"    skipped by full title: {result.get('name','')}", flush=True)
                 set_progress("app", app_key, APPS[app_key]["name"], "")
             except Exception as e:
                 results.append({"name": row["name"], "time": row["time"].isoformat(), "error": str(e)})
@@ -903,12 +1328,14 @@ def _export_app(app_key, outdir, now, cutoff, max_chats, max_scrolls, dry, max_p
         # Scroll the chat list toward older conversations and OCR the next page.
         prev_digest = uia.digest(str(shot))
         if _background_ready(w):
+            _show_for_input(app_key)
             start_bg_session(w["pid"], w["id"], _frame(w))
             try:
                 uia.bg_scroll(w["pid"], w["id"], w["x"] + w["w"] * 0.22,
                               w["y"] + w["h"] * 0.50, _frame(w), -6, 1)
             finally:
                 stop_bg_session()
+                _hide_after_input(app_key)
         else:
             allowed, previous = begin_focus(app_key)
             if not allowed:
@@ -918,6 +1345,9 @@ def _export_app(app_key, outdir, now, cutoff, max_chats, max_scrolls, dry, max_p
             finally:
                 end_focus(previous)
         time.sleep(0.9)
+        if UNATTENDED:
+            _keep_hidden(app_key)
+            _park_new_windows(app_key)
         if not uia.capture(w["id"], str(shot)): break
         if _background_ready(w) and uia.digest(str(shot)) == prev_digest:
             # 隐藏状态下的翻页没生效：短暂取消隐藏（不激活）重滚一次。
@@ -940,36 +1370,40 @@ def _export_app(app_key, outdir, now, cutoff, max_chats, max_scrolls, dry, max_p
             uia.hide_app(app_key)
         except Exception:
             pass
-    return {"app": APPS[app_key]["name"], "rows": rows_seen, "chats": results}
+    return {"app": APPS[app_key]["name"], "rows": rows_seen, "chats": results,
+            "skipped_chats": skipped_chats}
 
 
 def export_app(app_key, outdir, now, cutoff, max_chats, max_scrolls, dry, max_pages=8, login_timeout=None):
-    """Export one app while preserving the state it was in before the run.
+    """Export one app while never leaving its window on screen.
 
     Unattended rule for every selected app:
-      * 没开启   -> 后台启动，提取完再收起来，不弹到前台
-      * 在后台   -> 继续后台，不抬升窗口
-      * 在前台   -> 保持前台，不把它压下去
-      * 任何情况下都不抢用户当前 App 的焦点
+      * 没开启   -> 后台启动，找到窗口后立即收进后台，提取完保持隐藏
+      * 已隐藏   -> 全程保持隐藏；只有某个会话点不开 / 列表滚不动时，才为该
+                   动作短暂取消隐藏（不激活），处理完立刻收回
+      * 已打开   -> 提取期间也收进后台，提取结束再恢复用户原来的可见状态
+      * 任何情况下都不抢用户当前 App 的焦点；用户正在用的聊天 App 不动它
     """
     if not UNATTENDED or dry:
         return _export_app(app_key, outdir, now, cutoff, max_chats, max_scrolls,
                            dry, max_pages, login_timeout)
     original = uia.app_state(app_key)
-    if original == "hidden":
-        # 上一次收起来的 App，先放出来才点得动；可见性变化不会抢前台。
-        uia.show_app(app_key)
     try:
         return _export_app(app_key, outdir, now, cutoff, max_chats, max_scrolls,
                            dry, max_pages, login_timeout)
     finally:
-        if original in ("not-running", "hidden"):
-            # 用户在这期间自己切过去了：不要把他正在看的窗口收走。
-            if uia.frontmost() != APPS[app_key]["owner"]:
+        # 先把停放中的窗口移回原位，再按用户原来的可见状态收尾。
+        _restore_windows(app_key)
+        if original == "visible":
+            if not _user_is_using(app_key):
                 try:
-                    uia.hide_app(app_key)
+                    uia.show_app(app_key)
                 except Exception:
                     pass
+        elif original in ("not-running", "hidden"):
+            # 收尾再确认一次：运行中如果被聊天 App 自己放出来，这里重新收回；
+            # 用户自己切过去用这个 App 时不动它。
+            _keep_hidden(app_key)
 
 
 def main():

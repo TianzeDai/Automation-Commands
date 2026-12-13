@@ -81,25 +81,46 @@ struct UpcomingExam: Identifiable {
 /// Relative countdown text used by the 概述 summary cards.
 enum CountdownText {
     /// Minutes / hours / days / weeks / months / years, following the ranges
-    /// requested for the overview card.
+    /// requested for the overview card.  Every unit ends in 后 so the board
+    /// reads “5 分钟后” / “3 天后”; under one minute it only says 即将.
     static func relative(to date: Date, now: Date = Date()) -> (value: String, unit: String) {
         let seconds = max(0, date.timeIntervalSince(now))
+        if seconds < 60 {
+            return (String(localized: "即将"), "")
+        }
         if seconds < 3600 {
-            return ("\(Int(seconds / 60))", String(localized: "分钟"))
+            return ("\(Int(seconds / 60))", String(localized: "分钟后"))
         }
         if seconds < 86_400 {
-            return ("\(Int(seconds / 3600))", String(localized: "小时"))
+            return ("\(Int(seconds / 3600))", String(localized: "小时后"))
         }
         if seconds < 7 * 86_400 {
-            return ("\(Int(seconds / 86_400))", String(localized: "天"))
+            return ("\(Int(seconds / 86_400))", String(localized: "天后"))
         }
         if seconds < 30 * 86_400 {
-            return ("\(Int(seconds / (7 * 86_400)))", String(localized: "周"))
+            return ("\(Int(seconds / (7 * 86_400)))", String(localized: "周后"))
         }
         if seconds < 365 * 86_400 {
-            return ("\(Int(seconds / (30 * 86_400)))", String(localized: "月"))
+            return ("\(Int(seconds / (30 * 86_400)))", String(localized: "月后"))
         }
-        return ("\(Int(seconds / (365 * 86_400)))", String(localized: "年"))
+        return ("\(Int(seconds / (365 * 86_400)))", String(localized: "年后"))
+    }
+
+    /// 重要事项倒计时: within one day it counts hours, within one hour
+    /// minutes, and within one minute only 即将; further out it stays on
+    /// whole days so a 19:00 exam reads “几小时后” instead of “今天”.
+    static func importantMatter(to date: Date, now: Date = Date()) -> (value: String, unit: String) {
+        let seconds = max(0, date.timeIntervalSince(now))
+        if seconds < 60 {
+            return (String(localized: "即将"), "")
+        }
+        if seconds < 3600 {
+            return ("\(Int(seconds / 60))", String(localized: "分钟后"))
+        }
+        if seconds < 86_400 {
+            return ("\(Int(seconds / 3600))", String(localized: "小时后"))
+        }
+        return ("\(Int(seconds / 86_400))", String(localized: "天后"))
     }
 
     /// Deadline card: minutes within one hour, hours within one day, and
@@ -107,13 +128,16 @@ enum CountdownText {
     /// 30 hours is 1 day, not 2.
     static func deadline(to date: Date, now: Date = Date()) -> (value: String, unit: String) {
         let seconds = max(0, date.timeIntervalSince(now))
+        if seconds < 60 {
+            return (String(localized: "即将"), "")
+        }
         if seconds < 3600 {
-            return ("\(Int(seconds / 60))", String(localized: "分钟"))
+            return ("\(Int(seconds / 60))", String(localized: "分钟后"))
         }
         if seconds < 86_400 {
-            return ("\(Int(seconds / 3600))", String(localized: "小时"))
+            return ("\(Int(seconds / 3600))", String(localized: "小时后"))
         }
-        return ("\(Int(seconds / 86_400))", String(localized: "天"))
+        return ("\(Int(seconds / 86_400))", String(localized: "天后"))
     }
 }
 
@@ -279,11 +303,27 @@ struct ScheduleEntry: Identifiable, Decodable {
     }
     var isVoluntaryEntry: Bool {
         let text = reason ?? ""
-        if text.isEmpty || text.contains("无法确认") { return false }
+        if text.isEmpty { return false }
         if text.contains("按规则忽略") { return true }
-        if text.range(of: "非学校硬性|非硬性|自愿|无需|不需要|不强制", options: .regularExpression) != nil { return true }
-        if text.range(of: "学校硬性|必修|必须参加|硬性要求|教务|课程要求|班级通知|考试|作业|提交", options: .regularExpression) != nil { return false }
-        return text.range(of: "需报名|报名类|招聘|社团招新|分享会|宣讲会|交流会|自愿讲座|自愿比赛", options: .regularExpression) != nil
+        // A definite “需报名/招募/自愿参加” anywhere in the reason, title or
+        // quoted message wins; a clause that is itself uncertain (“是否需报名”)
+        // is skipped.  “无法确认具体日期” is about the time and must not erase
+        // the fact that the activity is voluntary.
+        let uncertainty = #"无法确认[^，,。；;\n（）()]{0,12}(硬性|强制|必须参加|要求参加|自愿|需报名|需要报名)"#
+        let signal = #"需报名|需要报名|报名类|招募|招新|额满即止|名额有限|属于自愿|自愿参加|非学校硬性|非硬性|非强制|无需|不需要|不强制|分享会|宣讲会|交流会|自愿讲座|自愿比赛"#
+        let separators = CharacterSet(charactersIn: "，,。；;\n（）()")
+        for source in [text, title, evidence ?? ""] {
+            for clause in source.components(separatedBy: separators) {
+                if clause.range(of: uncertainty, options: .regularExpression) != nil { continue }
+                if clause.range(of: signal, options: .regularExpression) != nil { return true }
+            }
+        }
+        // No definite voluntary signal: genuine uncertainty about whether the
+        // item is mandatory keeps it in 待确认.
+        for clause in text.components(separatedBy: separators) {
+            if clause.range(of: uncertainty, options: .regularExpression) != nil { return false }
+        }
+        return false
     }
     var hasSpecificClockTime: Bool {
         let dates = [startDate, endDate].compactMap { $0 }

@@ -14,10 +14,12 @@ SWIFT_SOURCES=("$ROOT"/Sources/**/*.swift)
 
 BGCLICK_SRC="$ROOT/Tools/BackgroundClick.swift"
 APPVIS_SRC="$ROOT/Tools/AppVisibility.swift"
+WINMOVE_SRC="$ROOT/Tools/WindowMove.swift"
+WINCAP_SRC="$ROOT/Tools/WindowCapture.swift"
 for f in "$ENGINE_SRC" "$BRIDGE" "$YJS" "$MJS" \
          "$ROOT/Scripts/Engine/embed_controllers.py" \
          "$ROOT/Scripts/Engine/discussion_agent.py" \
-         "$ROOT/Scripts/Shared/ai_usage.py" "$BGCLICK_SRC" "$APPVIS_SRC"; do
+         "$ROOT/Scripts/Shared/ai_usage.py" "$BGCLICK_SRC" "$APPVIS_SRC" "$WINMOVE_SRC" "$WINCAP_SRC"; do
   [[ -f "$f" ]] || { echo "缺少文件：$f" >&2; exit 1; }
 done
 (( ${#SWIFT_SOURCES[@]} > 0 )) || { echo "Sources/ 下没有 Swift 文件" >&2; exit 1; }
@@ -89,6 +91,8 @@ cp "$ROOT"/Scripts/Shared/*.py "$UI_APP/Contents/Resources/"
 # 后台鼠标/滚轮注入助手：先编译到 bin，再随 Resources 一起安装。
 swiftc -O "$BGCLICK_SRC" -o "$ROOT/Scripts/Shared/bin/bgclick"
 swiftc -O "$APPVIS_SRC" -o "$ROOT/Scripts/Shared/bin/apphide"
+swiftc -O "$WINMOVE_SRC" -o "$ROOT/Scripts/Shared/bin/winmove"
+swiftc -O "$WINCAP_SRC" -o "$ROOT/Scripts/Shared/bin/wincapture"
 cp -R "$ROOT/Scripts/Shared/bin" "$UI_APP/Contents/Resources/bin"
 cp -R "$ROOT/Scripts/Shared/applescript" "$UI_APP/Contents/Resources/applescript"
 cp -R "$ROOT/Scripts/Controllers" "$UI_APP/Contents/Resources/controllers"

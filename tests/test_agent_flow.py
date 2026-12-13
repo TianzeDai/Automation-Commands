@@ -95,9 +95,12 @@ class AgentFlowTest(unittest.TestCase):
         self.assertEqual(report['pending'], [])
         self.assertTrue(report['when_in_class_fixed'] or report['repaired_when_in_class'])
         titles = [x['title'] for x in report['created'] + report['updated']]
-        self.assertTrue(any('08:00' in title for title in titles), titles)
+        self.assertTrue(titles)
         for title in titles:
+            # The DDL title never carries the clock; the calendar event does.
+            self.assertTrue(title.startswith('⏰ 截止｜'), title)
             self.assertNotIn('20:00', title)
+            self.assertNotIn('08:00', title)
         self.assertTrue(all(start.hour == 8 for _, _, start, _ in created) if created else True)
         self.assertTrue(all(start.hour == 8 for _, _, _, start, _ in updated) if updated else True)
         self.assertTrue(Path(tmp / 'report.md').exists())

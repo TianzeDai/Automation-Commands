@@ -36,10 +36,24 @@ def normalize_text(value):
     return re.sub(r'[\s\u3000]+', '', value or '')
 
 
+# The one and only DDL title format: "⏰ 截止｜内容".  The deadline clock is
+# carried by the calendar event itself (start/end), never by the visible text,
+# so the title does not repeat the time the calendar already shows.
+DDL_TITLE_FORMAT = '⏰ 截止｜%s'
+# "⏰" plus an optional short label (a clock, "DDL", a date word …) and the bar.
+# The label is optional because the current format has none in front of 截止.
+_DDL_PREFIX_RE = re.compile(r'^⏰\s*[^｜|]{0,24}?[｜|]\s*')
+
+
+def ddl_title(content):
+    """Canonical DDL event title: ``⏰ 截止｜内容`` (no clock time)."""
+    return DDL_TITLE_FORMAT % (content or '').strip()
+
+
 def strip_schedule_prefix(title):
-    """Remove the generated '⏰ 20:00截止｜' style prefix from a title."""
+    """Remove any generated '⏰ 20:00截止｜' / '⏰ 截止｜' style prefix."""
     s = (title or '').strip()
-    s = re.sub(r'^⏰\s*[^｜|]{1,24}?截止\s*[｜|]\s*', '', s)
+    s = _DDL_PREFIX_RE.sub('', s)
     s = re.sub(r'^(?:【🚩DDL】|🚩DDL[｜|]|⏰\s*DDL\s*[｜|])\s*', '', s)
     return s.strip()
 

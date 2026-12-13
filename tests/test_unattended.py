@@ -42,8 +42,20 @@ class UnattendedTest(unittest.TestCase):
             'app_state': export_chats.uia.app_state,
             'show_app': export_chats.uia.show_app,
             'hide_app': export_chats.uia.hide_app,
+            'skip_keywords': list(export_chats.SKIP_KEYWORDS),
+            'park_app': export_chats.uia.park_app,
+            'restore_app': export_chats.uia.restore_app,
+            'parked_windows': dict(export_chats.PARKED_WINDOWS),
+            'state_dir': export_chats.STATE_DIR,
         }
         export_chats.uia.app_state = lambda app: 'visible'
+        # Never touch the real chat apps from the test suite.
+        export_chats.uia.hide_app = lambda app: True
+        export_chats.uia.show_app = lambda app: True
+        export_chats.uia.park_app = lambda app: ''
+        export_chats.uia.restore_app = lambda app, state: True
+        export_chats.PARKED_WINDOWS.clear()
+        export_chats.STATE_DIR = Path(tempfile.mkdtemp())
         export_chats.UNATTENDED = True
 
     def tearDown(self):
@@ -73,6 +85,12 @@ class UnattendedTest(unittest.TestCase):
         export_chats.uia.app_state = self._saved['app_state']
         export_chats.uia.show_app = self._saved['show_app']
         export_chats.uia.hide_app = self._saved['hide_app']
+        export_chats.SKIP_KEYWORDS = self._saved['skip_keywords']
+        export_chats.uia.park_app = self._saved['park_app']
+        export_chats.uia.restore_app = self._saved['restore_app']
+        export_chats.PARKED_WINDOWS.clear()
+        export_chats.PARKED_WINDOWS.update(self._saved['parked_windows'])
+        export_chats.STATE_DIR = self._saved['state_dir']
 
     def test_background_window_accepts_offscreen_window(self):
         export_chats.uia.winlist = lambda: {'windows': [
@@ -217,10 +235,35 @@ class UnattendedTest(unittest.TestCase):
 
     def test_export_app_tucks_away_an_app_it_had_to_launch(self):
         calls = []
-        export_chats.uia.app_state = lambda app: 'not-running'
-        export_chats.uia.hide_app = lambda app: calls.append(('hide', app)) or True
-        export_chats.background_window = lambda key: None
-        export_chats.uia.open_background = lambda app: calls.append(('open', app))
+        state = {'value': 'not-running'}
+        opened = {'done': False}
+
+        def hide(app):
+            calls.append(('hide', app))
+            state['value'] = 'hidden'
+            return True
+
+        def show(app):
+            calls.append(('show', app))
+            state['value'] = 'visible'
+            return True
+
+        export_chats.uia.app_state = lambda app: state['value']
+        export_chats.uia.hide_app = hide
+        export_chats.uia.show_app = show
+
+        def background_window(key):
+            return ({'owner': '微信', 'onscreen': False, 'w': 600, 'h': 400,
+                     'x': 0, 'y': 0, 'id': 7, 'pid': 42} if opened['done'] else None)
+
+        def open_background(app):
+            calls.append(('open', app))
+            opened['done'] = True
+            state['value'] = 'visible'
+
+        export_chats.background_window = background_window
+        export_chats.uia.open_background = open_background
+        export_chats.uia.capture = lambda *a, **k: False
         export_chats.uia.frontmost = lambda: 'Safari'
         export_chats.wait_for_login = lambda key, timeout, outdir: (None, 'window-missing')
         export_chats.time.sleep = lambda seconds: None
@@ -228,12 +271,29 @@ class UnattendedTest(unittest.TestCase):
             'wechat', Path(tempfile.mkdtemp()), dt.datetime(2026, 12, 11, 12, 0),
             dt.datetime(2026, 12, 10, 12, 0), 1, 1, False, 1, 1)
         self.assertEqual(calls, [('open', 'wechat'), ('hide', 'wechat')])
+        self.assertEqual(state['value'], 'hidden')
 
-    def test_export_app_leaves_a_visible_app_alone(self):
-        calls = []
-        export_chats.uia.app_state = lambda app: 'visible'
-        export_chats.uia.hide_app = lambda app: calls.append(('hide', app)) or True
-        export_chats.uia.show_app = lambda app: calls.append(('show', app))
+    def test_export_app_parks_an_already_open_app_and_restores_it(self):
+        """勾选无人值守后，用户已开着的聊天窗口会被停到屏幕外再移回来。"""
+        calls, state = self._stateful_visibility('visible')
+        export_chats.uia.park_app = lambda app: calls.append(('park', app)) or 'parked'
+        export_chats.uia.restore_app = lambda app, saved: calls.append(('restore', app)) or True
+        export_chats.background_window = lambda key: {
+            'owner': '微信', 'onscreen': True, 'w': 600, 'h': 400, 'x': 0, 'y': 0, 'id': 7}
+        export_chats.uia.capture = lambda *a, **k: False
+        export_chats.uia.frontmost = lambda: 'Safari'
+        export_chats.wait_for_login = lambda key, timeout, outdir: (None, 'window-missing')
+        export_chats.time.sleep = lambda seconds: None
+        export_chats.export_app(
+            'wechat', Path(tempfile.mkdtemp()), dt.datetime(2026, 12, 11, 12, 0),
+            dt.datetime(2026, 12, 10, 12, 0), 1, 1, False, 1, 1)
+        self.assertEqual(calls, [('hide', 'wechat'), ('park', 'wechat'), ('show', 'wechat'),
+                                 ('hide', 'wechat'), ('restore', 'wechat'), ('show', 'wechat')])
+        self.assertEqual(state['value'], 'visible')
+
+    def test_export_app_never_shows_a_hidden_app(self):
+        """隐藏的 App 全程保持隐藏，运行前后都不会被放出来。"""
+        calls, state = self._stateful_visibility('hidden')
         export_chats.background_window = lambda key: {
             'owner': '微信', 'onscreen': True, 'w': 600, 'h': 400, 'x': 0, 'y': 0, 'id': 7}
         export_chats.uia.capture = lambda *a, **k: False
@@ -244,22 +304,70 @@ class UnattendedTest(unittest.TestCase):
             'wechat', Path(tempfile.mkdtemp()), dt.datetime(2026, 12, 11, 12, 0),
             dt.datetime(2026, 12, 10, 12, 0), 1, 1, False, 1, 1)
         self.assertEqual(calls, [])
+        self.assertEqual(state['value'], 'hidden')
 
-    def test_export_app_reveals_a_hidden_app_then_tucks_it_back(self):
+    def test_chat_title_reads_full_qq_header_inside_chat_pane(self):
+        """QQ 会话标题从聊天栏左缘开始（约 24% 宽），列表里只显示截断名。"""
+        data = {'width': 1924, 'height': 1676, 'lines': [
+            {'text': '示例群聊 编辑个性签名', 'x': 192, 'y': 30, 'w': 320, 'h': 30},
+            {'text': '（5', 'x': 1868, 'y': 31, 'w': 40, 'h': 28},
+            {'text': '示例社团 (100)', 'x': 460, 'y': 117, 'w': 210, 'h': 34},
+            {'text': '11:58', 'x': 548, 'y': 223, 'w': 70, 'h': 24},
+        ]}
+        self.assertEqual(export_chats.chat_title(data), '示例社团')
+
+    def test_opened_chat_checks_full_title_for_skip_keyword(self):
+        """列表名被截断时，打开会话后再用完整标题命中跳过关键词。"""
+        export_chats.SKIP_KEYWORDS = ['年级']
         calls = []
-        export_chats.uia.app_state = lambda app: 'hidden'
-        export_chats.uia.show_app = lambda app: calls.append(('show', app))
-        export_chats.uia.hide_app = lambda app: calls.append(('hide', app)) or True
-        export_chats.background_window = lambda key: {
-            'owner': '微信', 'onscreen': True, 'w': 600, 'h': 400, 'x': 0, 'y': 0, 'id': 7}
-        export_chats.uia.capture = lambda *a, **k: False
-        export_chats.uia.frontmost = lambda: 'Safari'
-        export_chats.wait_for_login = lambda key, timeout, outdir: (None, 'window-missing')
-        export_chats.time.sleep = lambda seconds: None
-        export_chats.export_app(
-            'wechat', Path(tempfile.mkdtemp()), dt.datetime(2026, 12, 11, 12, 0),
-            dt.datetime(2026, 12, 10, 12, 0), 1, 1, False, 1, 1)
-        self.assertEqual(calls, [('show', 'wechat'), ('hide', 'wechat')])
+        export_chats.uia.bg_available = lambda: True
+        export_chats.uia.bg_begin = lambda *a: None
+        export_chats.uia.bg_click = lambda *a, **k: True
+        export_chats.uia.bg_end = lambda *a: None
+        export_chats._keep_hidden = lambda app_key: calls.append(('hide', app_key)) or True
+        export_chats.uia.capture = lambda *a, **k: True
+        export_chats.uia.ocr = lambda path: {
+            'width': 1924, 'height': 1676, 'lines': [
+                {'text': '示例学院2026级年级通知群 (86)', 'x': 460, 'y': 117, 'w': 430, 'h': 34},
+                {'text': '这是示例群消息，明天下午三点在四教A201开会，请准时参加。',
+                 'x': 760, 'y': 300, 'w': 520, 'h': 32},
+            ]}
+        outdir = Path(tempfile.mkdtemp())
+        result = export_chats._save_chat_active(
+            'qq', 1, {'name': '示例学院2026级年.', 'time': dt.datetime(2026, 12, 11, 12, 0),
+                      'y': 10, 'x': 10},
+            7, {'pid': 42, 'x': 0, 'y': 0, 'w': 900, 'h': 700, 'scale': 2.0},
+            outdir, dt.datetime(2026, 12, 10, 12, 0), 1, background=True)
+        self.assertEqual(result.get('name'), '示例学院2026级年级通知群')
+        self.assertIn('skipped', result)
+        self.assertFalse((outdir / 'qq' / 'chat_01').exists())
+
+    def test_title_matching_tolerates_truncated_list_names(self):
+        self.assertTrue(export_chats._title_matches_row(
+            '示例学院2026级年级通知群', '示例学院2026级年.'))
+        self.assertTrue(export_chats._title_matches_row(
+            '示例课程 周五', '示例课程 周…昨天16:44'))
+        self.assertFalse(export_chats._title_matches_row(
+            '示例社团', '示例学院2026级年.'))
+
+    def _stateful_visibility(self, initial):
+        calls = []
+        state = {'value': initial}
+
+        def hide(app):
+            calls.append(('hide', app))
+            state['value'] = 'hidden'
+            return True
+
+        def show(app):
+            calls.append(('show', app))
+            state['value'] = 'visible'
+            return True
+
+        export_chats.uia.app_state = lambda app: state['value']
+        export_chats.uia.hide_app = hide
+        export_chats.uia.show_app = show
+        return calls, state
 
 
 if __name__ == '__main__':

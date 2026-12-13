@@ -13,3 +13,5 @@ dist/
 # build.sh 每次都会重新编译的工具
 Scripts/Shared/bin/bgclick
 Scripts/Shared/bin/apphide
+Scripts/Shared/bin/wincapture
+Scripts/Shared/bin/winmove

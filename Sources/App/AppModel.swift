@@ -246,7 +246,7 @@ final class AppModel: ObservableObject {
     }
     /// 已安装的自动化。未安装的不会出现在侧栏 / 菜单 / 监视器里，脚本文件也会被搬到
     /// ~/Documents/auto-command/Uninstalled 下（重新添加时搬回来）。
-    @Published var installedAutomations: Set<String> = ["mooc", "schedule", "courseImport"] {
+    @Published var installedAutomations: Set<String> = AppModel.defaultInstalledAutomations {
         didSet { defaults.set(Array(installedAutomations).sorted(), forKey: "native_installedAutomations") }
     }
     /// 设备文件夹里已经添加进来的外部自动化（~/Documents/auto-command/Automations）。
@@ -292,6 +292,8 @@ final class AppModel: ObservableObject {
     @Published var searchText = ""
     @Published var layoutMode: TaskLayout = .grid
     @Published var aiDiscussion = false
+    /// 设置窗口当前显示的分区；「去配置」等入口会把它直接切到 AI 页。
+    @Published var settingsTab: SettingsTab = .general
     @Published var discussionScope: DiscussionScope = .teacher {
         didSet { defaults.set(discussionScope.rawValue, forKey: "native_discussionScope") }
     }
@@ -324,6 +326,12 @@ final class AppModel: ObservableObject {
         }
     }
     let customDraft = CustomCourseDraft()
+
+    /// 「自动化中心」的默认安装集合：只预装聊天日程提取和课程录入；
+    /// 中国大学MOOC、长江雨课堂要用户在「可添加」里自己安装。
+    nonisolated static let defaultInstalledAutomations: Set<String> = ["schedule", "courseImport"]
+    /// 旧版本的默认安装集合，只用来判断老用户有没有动过安装状态。
+    nonisolated static let legacyDefaultInstalledAutomations: Set<String> = ["mooc", "schedule", "courseImport"]
 
     static let defaultMoocOrder = ["course", "discover", "video", "doc", "speed", "browser", "ai"]
     static let defaultYktOrder = ["course", "discover", "video", "speed", "browser"]
@@ -395,10 +403,20 @@ final class AppModel: ObservableObject {
             automationFolderPaths = savedFolders
         }
         if let savedInstalled = defaults.stringArray(forKey: "native_installedAutomations") {
-            installedAutomations = Set(savedInstalled.filter { ["mooc", "yuketang", "schedule", "courseImport"].contains($0) })
+            var installed = Set(savedInstalled.filter { ["mooc", "yuketang", "schedule", "courseImport"].contains($0) })
+            // 慕课 / 雨课堂不再预装。只迁移从未动过安装状态的旧用户
+            // （保存的集合还是旧默认值）；自己装过或删过的选择保持不变。
+            if !defaults.bool(forKey: "native_automationDefaultsV2") {
+                defaults.set(true, forKey: "native_automationDefaultsV2")
+                if installed == Self.legacyDefaultInstalledAutomations {
+                    installed = Self.defaultInstalledAutomations
+                }
+            }
+            installedAutomations = installed
         } else {
-            // 首次使用「自动化中心」：先把雨课堂留作未安装，作为安装/卸载的试水。
-            installedAutomations = ["mooc", "schedule", "courseImport"]
+            // 首次使用「自动化中心」：慕课和雨课堂都留作「可添加」，不预装。
+            defaults.set(true, forKey: "native_automationDefaultsV2")
+            installedAutomations = Self.defaultInstalledAutomations
         }
         if !defaults.bool(forKey: "native_courseImportSeeded") {
             enabledAutomations.insert("courseImport")
@@ -1191,6 +1209,7 @@ final class AppModel: ObservableObject {
     func setAIDiscussion(_ enabled: Bool, site: Site) {
         guard site == .mooc else { return }
         if enabled {
+            guard requireDeepSeekKey(for: String(localized: "AI 讨论")) else { return }
             hiddenMoocVideo = moocVideo
             hiddenMoocDoc = moocDoc
             // 保留用户对「使用Safari浏览器」的选择：勾选走 Safari，
@@ -1696,6 +1715,7 @@ final class AppModel: ObservableObject {
 
     func startAILookup(_ item: ScheduleEntry) {
         guard aiLookupItemID == nil else { return }
+        guard requireDeepSeekKey(for: String(localized: "AI 再审核")) else { return }
         guard !scheduleRunning else {
             aiLookupMessage = String(localized: "聊天日程提取正在运行，请稍后再试。")
             aiLookupNotice = aiLookupMessage
@@ -1744,10 +1764,11 @@ final class AppModel: ObservableObject {
                     }) ?? (self.scheduleReport?.skipped.first {
                         $0.title == item.title && ($0.source ?? "") == (item.source ?? "")
                     })
-                    if let updated, updated.suggestedLocation != item.suggestedLocation {
+                    if let updated {
                         // The row's id may have changed when the review fixed
-                        // the time, so write the fresh place under the new id.
-                        self.scheduleDraftLocations[updated.id] = updated.suggestedLocation
+                        // the time; copy the confirmed time/place to the new
+                        // id (or over the old default when the id is stable).
+                        self.applyReviewedScheduleDraft(updated, previousID: item.id)
                     }
                     let hasRequirements = !(updated?.requirements ?? "")
                         .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -1784,6 +1805,7 @@ final class AppModel: ObservableObject {
     /// reviewed time/place/requirements are written back to the calendar event.
     func startExamAILookup(_ exam: UpcomingExam) {
         guard aiLookupItemID == nil else { return }
+        guard requireDeepSeekKey(for: String(localized: "AI 再审核")) else { return }
         guard !scheduleRunning else {
             aiLookupMessage = String(localized: "聊天日程提取正在运行，请稍后再试。")
             return
@@ -2060,10 +2082,7 @@ final class AppModel: ObservableObject {
     }
 
     func startDiscussion() {
-        guard hasDeepSeekKey else {
-            alertMessage = String(localized: "请先在“设置…”中配置 DeepSeek API key。")
-            return
-        }
+        guard requireDeepSeekKey(for: String(localized: "AI 讨论")) else { return }
         if isRunning {
             alertMessage = String(localized: "已有任务正在运行，请先停止或等待完成。")
             return
@@ -2402,6 +2421,29 @@ final class AppModel: ObservableObject {
         syncScheduleDrafts()
     }
 
+    /// AI 再审核完成后，把确认好的时间直接写进看板草稿。
+    /// 有些行（例如只补了截止时刻的 DDL）id 不会变，syncScheduleDrafts 的
+    /// “已有草稿不覆盖”会保留旧默认值，所以这里显式覆盖一次。
+    private func applyReviewedScheduleDraft(_ item: ScheduleEntry, previousID: String) {
+        if previousID != item.id {
+            scheduleDraftDates[previousID] = nil
+            scheduleDraftEndDates[previousID] = nil
+            scheduleDraftCategories[previousID] = nil
+            scheduleDraftLocations[previousID] = nil
+        }
+        // The place/category can improve even when the time is still open.
+        if let calendar = item.calendar, !calendar.isEmpty {
+            scheduleDraftCategories[item.id] = calendar
+        }
+        scheduleDraftLocations[item.id] = item.suggestedLocation
+        guard let start = parseScheduleDate(item.start) ?? parseScheduleDate(item.end) else { return }
+        let end = parseScheduleDate(item.end)
+            ?? Calendar.current.date(byAdding: .hour, value: 2, to: start) ?? start
+        scheduleDraftDates[item.id] = item.isDeadlineLike
+            ? (parseScheduleDate(item.end) ?? start) : start
+        scheduleDraftEndDates[item.id] = end
+    }
+
     /// 依据最新报告初始化待确认/需报名行的时间、日历和地点草稿。
     private func syncScheduleDrafts() {
         for item in (scheduleReport?.pending ?? []) + (scheduleReport?.skipped ?? []) {
@@ -2517,6 +2559,7 @@ final class AppModel: ObservableObject {
     }
 
     func setAdviceEnabled(_ enabled: Bool) {
+        if enabled, !requireDeepSeekKey(for: String(localized: "AI 建议")) { return }
         adviceEnabled = enabled
         defaults.set(enabled, forKey: "native_adviceEnabled")
         if enabled {
@@ -2593,6 +2636,7 @@ final class AppModel: ObservableObject {
 
     func requestAIAdvice() {
         guard !adviceLoading else { return }
+        guard requireDeepSeekKey(for: String(localized: "AI 建议")) else { return }
         adviceError = nil
         generateAIAdvice(scheduled: false)
     }
@@ -3204,9 +3248,8 @@ final class AppModel: ObservableObject {
     /// App，恢复守卫。读取聊天需要点击时，脚本会把它“可见但不激活”地
     /// 放回后台（隐藏窗口收不到后台点击），读完再藏起来。
     private func settleManualLogin(app: String) {
-        if let bundleID = Self.chatAppBundleIDs[app] {
-            NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first?.hide()
-        }
+        // 登录窗口的可见性交给提取脚本：它会在登录完成后把窗口重新停放到
+        // 屏幕外。这里再 hide 一次会把停放中的窗口藏起来，导致截图变成空白。
         FrontGuard.shared.resumeAndReturnToKeeper()
     }
 
@@ -3479,6 +3522,12 @@ final class AppModel: ObservableObject {
         AutomationNotifier.shared.end()
     }
 
+    /// 打开「AI 识别网页」前先确认密钥；没配就弹「去配置」并保持关闭。
+    func setCourseImportUseAI(_ enabled: Bool) {
+        if enabled, !requireDeepSeekKey(for: String(localized: "AI 识别网页")) { return }
+        courseImportUseAI = enabled
+    }
+
     func startCourseImport() {
         guard !isBusy else {
             rejectCourseImport(String(localized: "已有自动化正在运行，请先停止。"))
@@ -3499,10 +3548,7 @@ final class AppModel: ObservableObject {
         let effectiveExamURL = examURLString.isEmpty ? configuredURL : examURLString
 
         if useAI {
-            guard hasDeepSeekKey else {
-                rejectCourseImport(String(localized: "AI 识别需要 DeepSeek API key，请先在“设置 → AI”中配置，或关闭“AI 识别网页”。"))
-                return
-            }
+            guard requireDeepSeekKey(for: String(localized: "AI 识别网页")) else { return }
             if doSchedule {
                 guard !configuredURL.isEmpty,
                       let url = URL(string: configuredURL),
@@ -3846,6 +3892,12 @@ final class AppModel: ObservableObject {
         }
         if scheduleExtractChats && selectedChatApps.isEmpty {
             scheduleMessage = String(localized: "请至少选择一个要提取的聊天软件。")
+            return false
+        }
+        // 提取和整理都要 DeepSeek 解析报告；每日定时（dailyKey 非空）静默失败，
+        // 只有用户自己点运行时才弹「去配置」。
+        if dailyKey == nil,
+           !requireDeepSeekKey(for: String(localized: "聊天日程提取")) {
             return false
         }
         scheduleResumeApplication = NSWorkspace.shared.frontmostApplication

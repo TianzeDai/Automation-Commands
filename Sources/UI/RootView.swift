@@ -34,6 +34,9 @@ struct RootView: View {
         }
         // 画廊需要的最小窗口：再窄侧栏和卡片就会开始互相挤。
         .frame(minWidth: 980, minHeight: 620)
+        // 登记 SwiftUI 的 openSettings 动作，供“未配置 API 密钥”弹窗的
+        // 「去配置」从模型层直接打开设置窗口。
+        .background { SettingsLaunchBridge() }
         .sheet(isPresented: $model.showCustomCourse) {
             CustomCourseSheet(draft: model.customDraft)
                 .environmentObject(model)
