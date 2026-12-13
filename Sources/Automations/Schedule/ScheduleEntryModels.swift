@@ -80,12 +80,6 @@ struct UpcomingExam: Identifiable {
 
 /// Relative countdown text used by the 概述 summary cards.
 enum CountdownText {
-    /// Count any partial unit as the next full unit.  This is the opposite of
-    /// the old “-1” rule: 30 hours reads 2 天后, not 1 天后.
-    private static func count(_ seconds: TimeInterval, per unit: TimeInterval) -> Int {
-        Int((seconds / unit).rounded(.up))
-    }
-
     /// Minutes / hours / days / weeks / months / years, following the ranges
     /// requested for the overview card.  Every unit ends in 后 so the board
     /// reads “5 分钟后” / “3 天后”; under one minute it only says 即将.
@@ -95,21 +89,21 @@ enum CountdownText {
             return (String(localized: "即将"), "")
         }
         if seconds < 3600 {
-            return ("\(count(seconds, per: 60))", String(localized: "分钟后"))
+            return ("\(Int(seconds / 60))", String(localized: "分钟后"))
         }
         if seconds < 86_400 {
-            return ("\(count(seconds, per: 3600))", String(localized: "小时后"))
+            return ("\(Int(seconds / 3600))", String(localized: "小时后"))
         }
         if seconds < 7 * 86_400 {
-            return ("\(count(seconds, per: 86_400))", String(localized: "天后"))
+            return ("\(Int(seconds / 86_400))", String(localized: "天后"))
         }
         if seconds < 30 * 86_400 {
-            return ("\(count(seconds, per: 7 * 86_400))", String(localized: "周后"))
+            return ("\(Int(seconds / (7 * 86_400)))", String(localized: "周后"))
         }
         if seconds < 365 * 86_400 {
-            return ("\(count(seconds, per: 30 * 86_400))", String(localized: "月后"))
+            return ("\(Int(seconds / (30 * 86_400)))", String(localized: "月后"))
         }
-        return ("\(count(seconds, per: 365 * 86_400))", String(localized: "年后"))
+        return ("\(Int(seconds / (365 * 86_400)))", String(localized: "年后"))
     }
 
     /// 重要事项倒计时: within one day it counts hours, within one hour
@@ -121,28 +115,29 @@ enum CountdownText {
             return (String(localized: "即将"), "")
         }
         if seconds < 3600 {
-            return ("\(count(seconds, per: 60))", String(localized: "分钟后"))
+            return ("\(Int(seconds / 60))", String(localized: "分钟后"))
         }
         if seconds < 86_400 {
-            return ("\(count(seconds, per: 3600))", String(localized: "小时后"))
+            return ("\(Int(seconds / 3600))", String(localized: "小时后"))
         }
-        return ("\(count(seconds, per: 86_400))", String(localized: "天后"))
+        return ("\(Int(seconds / 86_400))", String(localized: "天后"))
     }
 
     /// Deadline card: minutes within one hour, hours within one day, and
-    /// whole days beyond that.  Every unit is rounded up: 30 hours is 2 days.
+    /// whole days beyond that.  Every unit is truncated, not rounded up:
+    /// 30 hours is 1 day, not 2.
     static func deadline(to date: Date, now: Date = Date()) -> (value: String, unit: String) {
         let seconds = max(0, date.timeIntervalSince(now))
         if seconds < 60 {
             return (String(localized: "即将"), "")
         }
         if seconds < 3600 {
-            return ("\(count(seconds, per: 60))", String(localized: "分钟后"))
+            return ("\(Int(seconds / 60))", String(localized: "分钟后"))
         }
         if seconds < 86_400 {
-            return ("\(count(seconds, per: 3600))", String(localized: "小时后"))
+            return ("\(Int(seconds / 3600))", String(localized: "小时后"))
         }
-        return ("\(count(seconds, per: 86_400))", String(localized: "天后"))
+        return ("\(Int(seconds / 86_400))", String(localized: "天后"))
     }
 }
 

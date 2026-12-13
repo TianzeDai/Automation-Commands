@@ -3406,9 +3406,7 @@ final class AppModel: ObservableObject {
             if scheduleDelayRemainingMinutes != 0 { scheduleDelayRemainingMinutes = 0 }
             return
         }
-        // 倒计时也按“向上取整”：还有 14 分 01 秒就显示 15 分钟，
-        // 不再沿用旧的下取整 / -1 规则。
-        let minutes = max(0, Int((target.timeIntervalSinceNow / 60).rounded(.up)))
+        let minutes = max(0, Int(target.timeIntervalSinceNow / 60))
         if scheduleDelayRemainingMinutes != minutes {
             scheduleDelayRemainingMinutes = minutes
         }
