@@ -27,6 +27,12 @@ on run argv
 	tell application "Calendar"
 		tell calendar calName
 			set ev to first event whose uid is theUid
+			-- 完结标记：已经改成“✅ 已完成”的标题，不能被日程提取或编辑改回“⏰ 截止”。
+			set oldSummary to summary of ev
+			if (oldSummary starts with "✅ 已完成") and (summ starts with "⏰ 截止") then
+				set prefixLength to count of characters of "⏰ 截止"
+				set summ to "✅ 已完成" & (text (prefixLength + 1) thru -1 of summ)
+			end if
 			set summary of ev to summ
 			set end date of ev to ed
 			set start date of ev to sd

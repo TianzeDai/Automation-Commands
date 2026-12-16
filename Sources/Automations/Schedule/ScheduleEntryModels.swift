@@ -369,10 +369,12 @@ struct ScheduleEntry: Identifiable, Decodable {
         return false
     }
     /// DDL rows live in the deadline countdown rather than the normal日程 rows.
+    /// 完结后日历标题会改成 “✅ 已完成｜…”，仍必须按 DDL 对待。
     var isDeadlineSchedule: Bool {
         isDeadlineLike || title.contains("截止") || title.uppercased().contains("DDL")
+            || title.hasPrefix("✅ 已完成")
     }
-    /// A DDL title is shown without the generated “⏰ 截止｜” prefix.
+    /// A DDL title is shown without the generated “⏰ 截止｜” / “✅ 已完成｜” prefix.
     var deadlineDisplayTitle: String {
         for separator in ["｜", "|"] {
             if let range = title.range(of: separator) {
@@ -380,8 +382,15 @@ struct ScheduleEntry: Identifiable, Decodable {
                 if !value.isEmpty { return value }
             }
         }
+        for prefix in ["✅ 已完成", "⏰ 截止"] where title.hasPrefix(prefix) {
+            let value = String(title.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
+            if !value.isEmpty { return value }
+        }
         return title
     }
+    /// 系统日历里的 DDL 标题；完结后使用 “✅ 已完成｜…”。
+    var openDDLTitle: String { "⏰ 截止｜\(deadlineDisplayTitle)" }
+    var completedDDLTitle: String { "✅ 已完成｜\(deadlineDisplayTitle)" }
     /// Stable across EventKit refreshes; report fallback rows may have no UID.
     var scheduleKey: String {
         if let uid, !uid.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {

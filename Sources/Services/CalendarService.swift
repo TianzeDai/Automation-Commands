@@ -241,6 +241,28 @@ final class CalendarService {
         }
     }
 
+    /// Update only the title, preserving the event's time, location, notes and alarms.
+    func updateEventTitle(uid: String, title: String,
+                          completion: @escaping (Bool, String?) -> Void) {
+        guard authorized else {
+            completion(false, String(localized: "日历访问未授权，请在“系统设置 → 隐私与安全性 → 日历”中允许“自动化指令”。"))
+            return
+        }
+        guard !uid.isEmpty, let event = store.event(withIdentifier: uid) else {
+            completion(false, String(localized: "找不到对应的日历事件。"))
+            return
+        }
+        let oldTitle = event.title
+        event.title = title
+        do {
+            try store.save(event, span: .thisEvent, commit: true)
+            completion(true, nil)
+        } catch {
+            event.title = oldTitle
+            completion(false, error.localizedDescription)
+        }
+    }
+
     private func poll() {
         guard let data = try? Data(contentsOf: requestURL) else {
             requestRetryCount = 0

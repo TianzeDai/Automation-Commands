@@ -93,14 +93,14 @@ private func nextUpDisplayEntries(model: AppModel, query: String) -> [ScheduleEn
     overviewPresentationEntries(overviewScheduleEntries(all: model.scheduleBoardEntries, query: query))
 }
 
-/// 「完结批注」的 DDL：与 AI 分析共用过去 7 天到未来 7 天的窗口。
+/// 「完结标记」的 DDL：所有未来已知的 DDL（截止时间还没过的才列出）。
 @MainActor
-private func completionAnnotationEntries(model: AppModel, query: String) -> [ScheduleEntry] {
-    let window = ScheduleWindow.advice()
+private func completionMarkEntries(model: AppModel, query: String) -> [ScheduleEntry] {
+    let now = Date()
     return model.scheduleBoardEntries.filter { item in
         guard item.isDeadlineSchedule,
               let deadline = item.endDate ?? item.startDate,
-              deadline >= window.start, deadline < window.end,
+              deadline >= now,
               scheduleReportMatches(item, query: query) else { return false }
         return true
     }.sorted { lhs, rhs in
@@ -131,7 +131,7 @@ struct ScheduleReportMiddle: View {
     }
 
     private var completionEntries: [ScheduleEntry] {
-        completionAnnotationEntries(model: model, query: query)
+        completionMarkEntries(model: model, query: query)
     }
 
     private var completionValue: String? {
@@ -170,7 +170,7 @@ struct ScheduleReportMiddle: View {
                                          selected: model.scheduleReportCategory == "voluntary") {
                         model.scheduleReportCategory = "voluntary"
                     }
-                    ScheduleCategoryCard(icon: "checkmark.seal.fill", title: String(localized: "完结批注"), value: completionValue, tint: ScheduleBoardTheme.completed,
+                    ScheduleCategoryCard(icon: "checkmark.seal.fill", title: String(localized: "完结标记"), value: completionValue, tint: ScheduleBoardTheme.completed,
                                          selected: model.scheduleReportCategory == "completed") {
                         model.scheduleReportCategory = "completed"
                     }
@@ -210,7 +210,7 @@ struct ScheduleReportContent: View {
     }
 
     private var completionEntries: [ScheduleEntry] {
-        completionAnnotationEntries(model: model, query: query)
+        completionMarkEntries(model: model, query: query)
     }
 
     private var pending: [ScheduleEntry] {
@@ -284,11 +284,11 @@ struct ScheduleReportContent: View {
                     }
                 case "completed":
                     if completionEntries.isEmpty {
-                        ContentUnavailableView("没有完结批注", systemImage: "checkmark.seal",
-                                               description: Text("过去 7 天到未来 7 天没有 DDL 任务。"))
+                        ContentUnavailableView("没有完结标记", systemImage: "checkmark.seal",
+                                               description: Text("未来没有已知的 DDL 任务。"))
                             .frame(maxWidth: .infinity, minHeight: 180)
                     } else {
-                        CompletionAnnotationsCard(entries: completionEntries)
+                        CompletionMarksCard(entries: completionEntries)
                     }
                 case "run":
                     if let report = model.scheduleReport {
@@ -388,8 +388,8 @@ struct ScheduleDetailCard<Accessory: View, Content: View>: View {
     }
 }
 
-/// 「完结批注」右栏：一条 DDL 一行，用 macOS 原生复选框保存完成状态。
-struct CompletionAnnotationsCard: View {
+/// 「完结标记」右栏：一条未来 DDL 一行，用 macOS 原生复选框保存完成状态。
+struct CompletionMarksCard: View {
     @EnvironmentObject private var model: AppModel
     let entries: [ScheduleEntry]
 
@@ -399,7 +399,7 @@ struct CompletionAnnotationsCard: View {
 
     var body: some View {
         ScheduleDetailCard(icon: "checkmark.seal.fill",
-                           title: String(localized: "完结批注"),
+                           title: String(localized: "完结标记"),
                            tint: ScheduleBoardTheme.completed) {
             SchedulePaneBadge(text: String(format: String(localized: "已完成 %lld / %lld"),
                                            completedCount, entries.count))

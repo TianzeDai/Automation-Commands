@@ -11601,22 +11601,6 @@
         }
       }
     },
-    "完结批注": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Completion Notes"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "完结批注"
-          }
-        }
-      }
-    },
     "已完成": {
       "localizations": {
         "en": {
@@ -11677,38 +11661,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "已完成 %lld / %lld"
-          }
-        }
-      }
-    },
-    "没有完结批注": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Nothing to Mark Complete"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "没有完结批注"
-          }
-        }
-      }
-    },
-    "过去 7 天到未来 7 天没有 DDL 任务。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "No DDL tasks in the past 7 days or the next 7 days."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "过去 7 天到未来 7 天没有 DDL 任务。"
           }
         }
       }
@@ -11805,6 +11757,86 @@
           "stringUnit": {
             "state": "translated",
             "value": "AI 没有给出有效建议"
+          }
+        }
+      }
+    },
+    "完结标记": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Completion Marks"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "完结标记"
+          }
+        }
+      }
+    },
+    "没有完结标记": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nothing to Mark Complete"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有完结标记"
+          }
+        }
+      }
+    },
+    "未来没有已知的 DDL 任务。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No known DDL tasks in the future."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未来没有已知的 DDL 任务。"
+          }
+        }
+      }
+    },
+    "修改日历事件名称失败。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not update the calendar event title."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "修改日历事件名称失败。"
+          }
+        }
+      }
+    },
+    "修改日历事件名称失败：%@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not update the calendar event title: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "修改日历事件名称失败：%@"
           }
         }
       }

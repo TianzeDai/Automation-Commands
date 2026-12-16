@@ -283,10 +283,12 @@ final class AppModel: ObservableObject {
             if scheduleReportCategory == "overview" { refreshAIAdviceIfNeeded() }
         }
     }
-    /// 用户在「完结批注」中勾选的 DDL，按 EventKit UID（无 UID 时退回条目 id）保存。
+    /// 用户在「完结标记」中勾选的 DDL，按 EventKit UID（无 UID 时退回条目 id）保存。
     @Published var completedScheduleKeys: Set<String> = [] {
         didSet { defaults.set(Array(completedScheduleKeys).sorted(), forKey: "native_completedScheduleKeys") }
     }
+    /// 避免启动同步和用户操作重复写同一个日历事件标题。
+    private var syncingCompletionTitles: Set<String> = []
     @Published var cardColors: [String: String] = [:] {
         didSet { defaults.set(cardColors, forKey: "native_cardColors") }
     }
@@ -2333,7 +2335,7 @@ final class AppModel: ObservableObject {
     }
 
     /// 直接从系统日历读日程快照。窗口覆盖“过去 7 天 00:00 → 未来 60 天”
-    /// （过去 7 天供「接下来」AI 分析和完结批注使用）；
+    /// （过去 7 天供 AI「建议」分析使用；完结标记只列未来 DDL）；
     /// 报告里若还有更远的「已创建/已更新」日程，就再延到它们之后，
     /// 保证看板会显示的每一条都能在日历里核对到。
     func reloadLiveScheduleEntries() {
@@ -2384,6 +2386,7 @@ final class AppModel: ObservableObject {
                 self.liveScheduleError = nil
                 self.liveScheduleWindowEnd = to
                 self.liveScheduleUpdatedAt = Date()
+                self.syncCompletedDDLTitles()
                 self.refreshAIAdviceIfNeeded()
             }
         }
@@ -2825,19 +2828,56 @@ final class AppModel: ObservableObject {
         try? data.write(to: adviceCacheURL, options: .atomic)
     }
 
-    // MARK: - DDL 完结批注
+    // MARK: - DDL 完结标记
 
     func isScheduleCompleted(_ item: ScheduleEntry) -> Bool {
         completedScheduleKeys.contains(item.scheduleKey)
     }
 
     func setScheduleCompleted(_ item: ScheduleEntry, _ completed: Bool) {
-        if completed {
-            completedScheduleKeys.insert(item.scheduleKey)
-        } else {
-            completedScheduleKeys.remove(item.scheduleKey)
+        guard isScheduleCompleted(item) != completed else { return }
+        let applyLocal: () -> Void = { [weak self] in
+            guard let self else { return }
+            if completed {
+                self.completedScheduleKeys.insert(item.scheduleKey)
+            } else {
+                self.completedScheduleKeys.remove(item.scheduleKey)
+            }
+            self.refreshAIAdviceIfNeeded()
         }
-        refreshAIAdviceIfNeeded()
+        guard let uid = item.uid, !uid.isEmpty else {
+            applyLocal()
+            return
+        }
+        let targetTitle = completed ? item.completedDDLTitle : item.openDDLTitle
+        CalendarService.shared.updateEventTitle(uid: uid, title: targetTitle) { [weak self] ok, error in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if ok {
+                    applyLocal()
+                } else {
+                    let message = error ?? String(localized: "修改日历事件名称失败。")
+                    self.alertMessage = String(format: String(localized: "修改日历事件名称失败：%@"), message)
+                }
+            }
+        }
+    }
+
+    /// 把已保存的完成状态同步到系统日历标题：升级前已经勾选过的条目、
+    /// 或旧流程把标题写回“⏰ 截止”时，下次读取日历会自动恢复“✅ 已完成”。
+    private func syncCompletedDDLTitles() {
+        for item in liveScheduleEntries {
+            guard item.isDeadlineSchedule, isScheduleCompleted(item),
+                  let uid = item.uid, !uid.isEmpty else { continue }
+            let target = item.completedDDLTitle
+            guard item.title != target, !syncingCompletionTitles.contains(uid) else { continue }
+            syncingCompletionTitles.insert(uid)
+            CalendarService.shared.updateEventTitle(uid: uid, title: target) { [weak self] _, _ in
+                DispatchQueue.main.async {
+                    self?.syncingCompletionTitles.remove(uid)
+                }
+            }
+        }
     }
 
     func scheduleDraftDate(_ item: ScheduleEntry) -> Date {
