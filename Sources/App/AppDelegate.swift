@@ -178,27 +178,6 @@ final class AutomationNotifier: NSObject, UNUserNotificationCenterDelegate {
                                          content: content, trigger: nil))
     }
 
-    func showAIAdvice(_ advice: AIAdviceContent, scheduled: Bool) {
-        let center = UNUserNotificationCenter.current()
-        let content = UNMutableNotificationContent()
-        content.title = scheduled ? String(localized: "定时 AI 建议") : String(localized: "AI 建议")
-        func short(_ text: String) -> String {
-            let clean = text.replacingOccurrences(of: "\n", with: " ")
-            return clean.count > 60 ? String(clean.prefix(60)) + "…" : clean
-        }
-        content.body = [
-            String(format: String(localized: "日程规划：%@"), short(advice.schedule)),
-            String(format: String(localized: "心理调适：%@"), short(advice.mind)),
-            String(format: String(localized: "生活节奏：%@"), short(advice.rhythm)),
-            String(localized: "打开自动化指令查看完整建议。")
-        ].joined(separator: "\n")
-        content.sound = .default
-        content.categoryIdentifier = completionCategoryID
-        content.threadIdentifier = "ai-advice"
-        center.add(UNNotificationRequest(identifier: "ai-advice-\(UUID().uuidString)",
-                                         content: content, trigger: nil))
-    }
-
     /// 聊天软件未登录：等待超时后以错误通知收尾，而不是静默返回 0 条。
     func showChatLoginFailed(apps: [String], seconds: Int) {
         guard !apps.isEmpty else { return }
@@ -664,8 +643,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         )
         NSApp.orderFrontStandardAboutPanel(options: [
             .applicationName: String(localized: "自动化指令"),
-            .applicationVersion: "2.1.4",
-            .version: "2612.7",
+            .applicationVersion: "2.2.0",
+            .version: "2612.8",
             .credits: credits
         ])
         NSApp.activate(ignoringOtherApps: true)

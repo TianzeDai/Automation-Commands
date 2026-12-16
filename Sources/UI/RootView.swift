@@ -185,9 +185,7 @@ struct RootView: View {
         }
         .rightPageTopPadding()
         .toolbar { ToolbarSpacer(.flexible) }
-        .modifier(ScheduleReportSearchModifier(
-            enabled: model.scheduleReportCategory != "advice",
-            text: $model.searchText))
+        .modifier(ScheduleReportSearchModifier(text: $model.searchText))
         .task {
             model.refreshScheduleBoard()
         }

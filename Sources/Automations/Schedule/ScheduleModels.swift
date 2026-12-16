@@ -38,6 +38,18 @@ struct ScheduleCategoryConfig: Codable {
     var categories: [ScheduleCategoryRule]
 }
 
+/// 日程看板主动分析用的时间窗口：包含今天在内，过去 7 天和未来 7 天。
+enum ScheduleWindow {
+    static func advice(now: Date = Date()) -> (start: Date, end: Date) {
+        let calendar = Calendar.current
+        let today = calendar.startOfDay(for: now)
+        let start = calendar.date(byAdding: .day, value: -7, to: today) ?? today
+        let end = calendar.date(byAdding: .day, value: 8, to: today)
+            ?? today.addingTimeInterval(8 * 86_400)
+        return (start, end)
+    }
+}
+
 enum ScheduleReminderPreset {
     static let all: [(minutes: Int, title: String)] = [
         (0, String(localized: "日程开始时")),

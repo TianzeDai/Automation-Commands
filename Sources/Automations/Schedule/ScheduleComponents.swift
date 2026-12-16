@@ -12,19 +12,19 @@ import UserNotifications
 /// 日程看板唯一的主题色来源。中栏分类卡和右栏卡片图标都必须从这里取色：
 /// 每个右栏图标与它所属分类的中栏卡片主题色完全相同。
 enum ScheduleBoardTheme {
-    static let advice = CardPalette.teal.color
     static let overview = CardPalette.blue.color
     static let matter = CardPalette.red.color
     static let pending = CardPalette.orange.color
     static let voluntary = CardPalette.purple.color
+    static let completed = CardPalette.green.color
     static let run = CardPalette.indigo.color
 
     static func tint(for category: String) -> Color {
         switch category {
-        case "advice": return advice
         case "matter": return matter
         case "pending": return pending
         case "voluntary": return voluntary
+        case "completed": return completed
         case "run": return run
         default: return overview
         }
@@ -271,167 +271,11 @@ struct VoluntaryScheduleInlineRow: View {
     }
 }
 
-struct AIAdvicePane: View {
-    @EnvironmentObject private var model: AppModel
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            settingsCard
-
-            if let advice = model.adviceContent {
-                AdviceSectionCard(icon: "calendar.badge.clock", title: String(localized: "日程规划"),
-                                  text: advice.schedule)
-                AdviceSectionCard(icon: "heart.text.square.fill", title: String(localized: "心理调适"),
-                                  text: advice.mind)
-                AdviceSectionCard(icon: "figure.walk", title: String(localized: "生活节奏"),
-                                  text: advice.rhythm)
-            } else if model.adviceLoading {
-                HStack(spacing: 10) {
-                    ProgressView().controlSize(.small)
-                    Text("正在分析近期日历…")
-                        .font(.sectionCaption)
-                        .foregroundStyle(.secondary)
-                }
-                .frame(maxWidth: .infinity, minHeight: 120)
-            } else {
-                ContentUnavailableView("还没有 AI 建议", systemImage: "sparkles",
-                                       description: Text("点击“开始 AI 分析”，结合近期系统日历生成建议。"))
-                    .frame(maxWidth: .infinity, minHeight: 180)
-            }
-        }
-    }
-
-    private var settingsCard: some View {
-        HStack(alignment: .top, spacing: 12) {
-            SchedulePaneIcon(symbol: "sparkles", tint: ScheduleBoardTheme.advice)
-            VStack(alignment: .leading, spacing: 12) {
-                HStack(alignment: .center, spacing: 12) {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("定时接收AI建议")
-                            .font(.glassCardTitle)
-                        Text("开启后按所选频率把 AI 分析推送到系统通知")
-                            .font(.sectionCaption)
-                            .foregroundStyle(.secondary)
-                    }
-                    Spacer(minLength: 8)
-                    Toggle("", isOn: Binding(
-                        get: { model.adviceEnabled },
-                        set: { model.setAdviceEnabled($0) }
-                    ))
-                    .labelsHidden()
-                    .toggleStyle(.switch)
-                }
-
-                // 系统设置式原生行：grouped Form 负责绘制“文字 + 右侧圆形上下按钮”，
-                // 不套任何自定义外框。
-                Form {
-                    Picker("频率", selection: Binding(
-                        get: { model.adviceFrequency },
-                        set: { model.setAdviceFrequency($0) }
-                    )) {
-                        ForEach(AIAdviceFrequency.allCases) { frequency in
-                            Text(frequency.title).tag(frequency)
-                        }
-                    }
-                }
-                .formStyle(.grouped)
-                .scrollContentBackground(.hidden)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.horizontal, -12)
-
-                let spanDays = model.adviceFrequency.spanDays
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(String(format: String(localized: "分析跨度：未来 %lld 天"), spanDays))
-                        .font(.caption2)
-                        .foregroundStyle(.tertiary)
-                    if let generatedSpan = model.adviceContent?.spanDays,
-                       generatedSpan != spanDays {
-                        Text(String(format: String(localized: "当前建议基于未来 %lld 天生成"), generatedSpan))
-                            .font(.caption2)
-                            .foregroundStyle(.tertiary)
-                    }
-                }
-
-                HStack(spacing: 10) {
-                    Button(model.adviceContent == nil ? String(localized: "开始 AI 分析") : String(localized: "重新分析")) {
-                        model.requestAIAdvice()
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(model.adviceLoading)
-
-                    if model.adviceLoading {
-                        ProgressView().controlSize(.small)
-                    }
-                    Spacer()
-                    if let advice = model.adviceContent,
-                       let generated = HumanDate.parse(advice.generatedAt) {
-                        Text(String(format: String(localized: "生成于 %@"), HumanDate.time(generated)))
-                            .font(.caption2)
-                            .foregroundStyle(.tertiary)
-                    }
-                }
-
-                if model.adviceEnabled, let next = model.adviceNextFire {
-                    Text(String(format: String(localized: "下次推送：%@"), HumanDate.time(next)))
-                        .font(.caption2)
-                        .foregroundStyle(.tertiary)
-                }
-
-                if let error = model.adviceError, !error.isEmpty {
-                    Text(error)
-                        .font(.caption)
-                        .foregroundStyle(.red)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .plainCard()
-    }
-}
-
-struct AdviceSectionCard: View {
-    let icon: String
-    let title: String
-    let text: String
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 12) {
-            SchedulePaneIcon(symbol: icon, tint: ScheduleBoardTheme.advice)
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(title)
-                        .font(.glassCardTitle)
-                    Spacer(minLength: 8)
-                    SchedulePaneBadge(text: String(localized: "AI 建议"))
-                }
-                Text(text)
-                    .font(.system(size: 15))
-                    .lineSpacing(5)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .textSelection(.enabled)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .plainCard()
-    }
-}
-
 struct ScheduleReportSearchModifier: ViewModifier {
-    let enabled: Bool
     @Binding var text: String
 
-    @ViewBuilder
     func body(content: Content) -> some View {
-        if enabled {
-            content.searchable(text: $text, placement: .toolbar, prompt: "搜索")
-        } else {
-            content
-        }
+        content.searchable(text: $text, placement: .toolbar, prompt: "搜索")
     }
 }
 
@@ -511,6 +355,19 @@ struct SchedulePaneBadge: View {
     }
 }
 
+/// 已完成 DDL 的绿色原生 Liquid Glass 胶囊。
+struct ScheduleCompletedBadge: View {
+    var body: some View {
+        Text("已完成")
+            .font(.sectionCaption)
+            .foregroundStyle(.white)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .liquidGlassPill(tint: Color.green, fill: Color.green.opacity(0.8))
+            .fixedSize()
+    }
+}
+
 struct CountdownCardRow: Identifiable {
     let id: String
     let value: String
@@ -521,6 +378,7 @@ struct CountdownCardRow: Identifiable {
     let subtitle: String
     let location: String?
     let badge: String
+    var isCompleted: Bool = false
     var onEdit: (() -> Void)? = nil
     var onRemove: (() -> Void)? = nil
 }
@@ -562,9 +420,14 @@ struct CountdownCard: View {
                             SchedulePaneIcon(symbol: icon, tint: row.iconTint)
                         }
                         VStack(alignment: .leading, spacing: 3) {
-                            Text(row.title)
-                                .font(.glassCardTitle)
-                                .lineLimit(2)
+                            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                                Text(row.title)
+                                    .font(.glassCardTitle)
+                                    .lineLimit(2)
+                                if row.isCompleted {
+                                    ScheduleCompletedBadge()
+                                }
+                            }
                             Text(row.subtitle)
                                 .font(.sectionCaption)
                                 .foregroundStyle(.secondary)
@@ -640,10 +503,9 @@ struct MatterCountdownCard: View {
     }
 }
 
-/// 概览：today's all-day rows first, then every non-DDL schedule with its
-/// countdown.  Each row carries the same 更改/移除 actions as the old detail
-/// cards; DDL rows are intentionally absent (they live in the card below).
-struct OverviewCard: View {
+/// 「接下来」：AI 从过去 7 天到未来 7 天的日程里选出的三件事。
+/// 每一行沿用概览卡的倒计时、图标和更改/移除操作。
+struct NextUpCard: View {
     @EnvironmentObject private var model: AppModel
     let entries: [ScheduleEntry]
 
@@ -656,20 +518,30 @@ struct OverviewCard: View {
         return start < todayEnd && end >= todayStart
     }
 
+    private func countdown(for item: ScheduleEntry, now: Date) -> (value: String, unit: String) {
+        if isTodayAllDay(item) {
+            return (String(localized: "今天"), String(localized: "全天"))
+        }
+        let start = item.startDate ?? now
+        let end = item.endDate ?? start
+        if start <= now, end > now {
+            return (String(localized: "现在"), String(localized: "进行中"))
+        }
+        if end < now {
+            if item.isDeadlineSchedule {
+                return CountdownText.overdue(to: end, now: now)
+            }
+            return (String(localized: "已结束"), "")
+        }
+        return CountdownText.relative(to: start, now: now)
+    }
+
     var body: some View {
-        CountdownCard(headerIcon: "square.grid.2x2.fill", title: String(localized: "概览"),
-                      badge: String(format: String(localized: "共 %lld 项"), entries.count), tint: ScheduleBoardTheme.overview,
+        CountdownCard(headerIcon: "square.grid.2x2.fill", title: String(localized: "接下来"),
+                      badge: String(format: String(localized: "共 %lld 项"), entries.count),
+                      tint: ScheduleBoardTheme.overview,
                       rows: entries.map { item in
-                          let now = Date()
-                          let countdown: (value: String, unit: String)
-                          if isTodayAllDay(item) {
-                              countdown = (String(localized: "今天"), String(localized: "全天"))
-                          } else if let start = item.startDate, start <= now,
-                                    let end = item.endDate, end > now {
-                              countdown = (String(localized: "现在"), String(localized: "进行中"))
-                          } else {
-                              countdown = CountdownText.relative(to: item.startDate ?? now, now: now)
-                          }
+                          let countdown = countdown(for: item, now: Date())
                           let location = item.suggestedLocation
                           return CountdownCardRow(
                               id: item.id,
@@ -677,7 +549,7 @@ struct OverviewCard: View {
                               unit: countdown.unit,
                               icon: ScheduleCategoryRule.symbol(for: item.calendar ?? "个人"),
                               iconTint: ScheduleBoardTheme.overview,
-                              title: item.title,
+                              title: item.isDeadlineSchedule ? item.deadlineDisplayTitle : item.title,
                               subtitle: HumanDate.range(start: item.start, end: item.end),
                               location: location.isEmpty ? nil : location,
                               badge: item.calendar ?? String(localized: "日程"),
@@ -687,17 +559,8 @@ struct OverviewCard: View {
     }
 }
 
-private func ddlDisplayTitle(_ title: String) -> String {
-    for separator in ["｜", "|"] {
-        if let range = title.range(of: separator) {
-            let value = title[range.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
-            if !value.isEmpty { return value }
-        }
-    }
-    return title
-}
-
 struct DDLCountdownCard: View {
+    @EnvironmentObject private var model: AppModel
     let entries: [ScheduleEntry]
 
     var body: some View {
@@ -712,10 +575,11 @@ struct DDLCountdownCard: View {
                               unit: countdown.unit,
                               icon: nil,
                               iconTint: .clear,
-                              title: ddlDisplayTitle(item.title),
+                              title: item.deadlineDisplayTitle,
                               subtitle: HumanDate.range(start: item.start, end: item.end),
                               location: nil,
-                              badge: item.calendar ?? String(localized: "日程"))
+                              badge: item.calendar ?? String(localized: "日程"),
+                              isCompleted: model.isScheduleCompleted(item))
                       })
     }
 }

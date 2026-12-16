@@ -139,6 +139,21 @@ enum CountdownText {
         }
         return ("\(Int(seconds / 86_400))", String(localized: "天后"))
     }
+
+    /// 已经过去的 DDL：主标签是“已逾期”，单位为已经过去的时长。
+    static func overdue(to date: Date, now: Date = Date()) -> (value: String, unit: String) {
+        let seconds = max(0, now.timeIntervalSince(date))
+        if seconds < 3600 {
+            return (String(localized: "已逾期"),
+                    String(format: String(localized: "%lld 分钟"), max(1, Int(seconds / 60))))
+        }
+        if seconds < 86_400 {
+            return (String(localized: "已逾期"),
+                    String(format: String(localized: "%lld 小时"), max(1, Int(seconds / 3600))))
+        }
+        return (String(localized: "已逾期"),
+                String(format: String(localized: "%lld 天"), max(1, Int(seconds / 86_400))))
+    }
 }
 
 /// Calendar note helpers shared by the exam cards and the schedule editor.
@@ -352,6 +367,27 @@ struct ScheduleEntry: Identifiable, Decodable {
         if isAllDay, let endDate { return endDate < now }
         if let startDate { return startDate < now }
         return false
+    }
+    /// DDL rows live in the deadline countdown rather than the normal日程 rows.
+    var isDeadlineSchedule: Bool {
+        isDeadlineLike || title.contains("截止") || title.uppercased().contains("DDL")
+    }
+    /// A DDL title is shown without the generated “⏰ 截止｜” prefix.
+    var deadlineDisplayTitle: String {
+        for separator in ["｜", "|"] {
+            if let range = title.range(of: separator) {
+                let value = title[range.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
+                if !value.isEmpty { return value }
+            }
+        }
+        return title
+    }
+    /// Stable across EventKit refreshes; report fallback rows may have no UID.
+    var scheduleKey: String {
+        if let uid, !uid.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return "uid:\(uid)"
+        }
+        return "id:\(id)"
     }
 }
 

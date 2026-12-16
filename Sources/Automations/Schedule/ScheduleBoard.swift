@@ -36,12 +36,6 @@ private func overviewScheduleEntries(all: [ScheduleEntry], query: String) -> [Sc
     }
 }
 
-private func isDeadlineSchedule(_ item: ScheduleEntry) -> Bool {
-    item.isDeadlineLike
-        || item.title.contains("截止")
-        || item.title.uppercased().contains("DDL")
-}
-
 private func isTodayAllDaySchedule(_ item: ScheduleEntry, now: Date = Date()) -> Bool {
     guard item.isAllDay, let start = item.startDate else { return false }
     let cal = Calendar.current
@@ -57,7 +51,7 @@ private func isTodayAllDaySchedule(_ item: ScheduleEntry, now: Date = Date()) ->
 private let overviewTimedLimit = 3
 
 private func overviewPresentationEntries(_ entries: [ScheduleEntry]) -> [ScheduleEntry] {
-    let nonDDL = entries.filter { !isDeadlineSchedule($0) }
+    let nonDDL = entries.filter { !$0.isDeadlineSchedule }
     let sort: (ScheduleEntry, ScheduleEntry) -> Bool = { lhs, rhs in
         let l = lhs.startDate ?? .distantFuture
         let r = rhs.startDate ?? .distantFuture
@@ -82,13 +76,44 @@ private func deadlineScheduleEntries(all: [ScheduleEntry], query: String) -> [Sc
     var seen = Set<String>()
     return all.compactMap { item -> ScheduleEntry? in
         guard scheduleReportMatches(item, query: query) else { return nil }
-        guard isDeadlineSchedule(item), let deadline = item.endDate ?? item.startDate,
+        guard item.isDeadlineSchedule, let deadline = item.endDate ?? item.startDate,
               deadline >= now, deadline <= limit else { return nil }
         guard seen.insert(item.dayDedupKey).inserted else { return nil }
         return item
     }.sorted {
         ($0.endDate ?? $0.startDate ?? .distantFuture)
             < ($1.endDate ?? $1.startDate ?? .distantFuture)
+    }
+}
+
+/// 「接下来」：优先显示 AI 从过去 7 天到未来 7 天里选出的三件事；
+/// AI 还没回来或不可用时沿用本机概览兜底。
+@MainActor
+private func nextUpDisplayEntries(model: AppModel, query: String) -> [ScheduleEntry] {
+    if let advice = model.adviceContent {
+        let picks = model.advicePickedEntries(from: advice)
+        if !picks.isEmpty {
+            return picks.filter { scheduleReportMatches($0, query: query) }
+        }
+    }
+    return overviewPresentationEntries(overviewScheduleEntries(all: model.scheduleBoardEntries, query: query))
+}
+
+/// 「完结批注」的 DDL：与 AI 分析共用过去 7 天到未来 7 天的窗口。
+@MainActor
+private func completionAnnotationEntries(model: AppModel, query: String) -> [ScheduleEntry] {
+    let window = ScheduleWindow.advice()
+    return model.scheduleBoardEntries.filter { item in
+        guard item.isDeadlineSchedule,
+              let deadline = item.endDate ?? item.startDate,
+              deadline >= window.start, deadline < window.end,
+              scheduleReportMatches(item, query: query) else { return false }
+        return true
+    }.sorted { lhs, rhs in
+        let l = lhs.endDate ?? lhs.startDate ?? .distantFuture
+        let r = rhs.endDate ?? rhs.startDate ?? .distantFuture
+        if l == r { return lhs.title.localizedStandardCompare(rhs.title) == .orderedAscending }
+        return l < r
     }
 }
 
@@ -103,12 +128,22 @@ struct ScheduleReportMiddle: View {
         scheduleReportMatches(item, query: query)
     }
 
-    private var overviewDisplayEntries: [ScheduleEntry] {
-        overviewPresentationEntries(overviewScheduleEntries(all: model.scheduleBoardEntries, query: query))
+    private var nextUpEntries: [ScheduleEntry] {
+        nextUpDisplayEntries(model: model, query: query)
     }
 
     private var ddlEntries: [ScheduleEntry] {
         deadlineScheduleEntries(all: model.scheduleBoardEntries, query: query)
+    }
+
+    private var completionEntries: [ScheduleEntry] {
+        completionAnnotationEntries(model: model, query: query)
+    }
+
+    private var completionValue: String? {
+        guard !completionEntries.isEmpty else { return nil }
+        let completed = completionEntries.filter { model.isScheduleCompleted($0) }.count
+        return "\(completed)/\(completionEntries.count)"
     }
 
     private var pending: [ScheduleEntry] {
@@ -122,18 +157,9 @@ struct ScheduleReportMiddle: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                Button {
-                    model.scheduleReportCategory = "advice"
-                } label: {
-                    ReportInfoCard(icon: "sparkles", title: String(localized: "AI建议"),
-                                   value: model.adviceEnabled ? String(localized: "定时") : "",
-                                   tint: ScheduleBoardTheme.advice,
-                                   selected: model.scheduleReportCategory == "advice")
-                }
-                .buttonStyle(.plain)
                 LazyVGrid(columns: [GridItem(.flexible(), spacing: 14), GridItem(.flexible(), spacing: 14)],
                           alignment: .leading, spacing: 14) {
-                    ScheduleCategoryCard(icon: "square.grid.2x2.fill", title: String(localized: "概述"), value: String(overviewDisplayEntries.count + ddlEntries.count), tint: ScheduleBoardTheme.overview,
+                    ScheduleCategoryCard(icon: "square.grid.2x2.fill", title: String(localized: "概述"), value: String(nextUpEntries.count + ddlEntries.count), tint: ScheduleBoardTheme.overview,
                                          selected: model.scheduleReportCategory == "overview") {
                         model.scheduleReportCategory = "overview"
                     }
@@ -150,17 +176,16 @@ struct ScheduleReportMiddle: View {
                                          selected: model.scheduleReportCategory == "voluntary") {
                         model.scheduleReportCategory = "voluntary"
                     }
-                }
-                if let report = model.scheduleReport {
-                    Button {
-                        model.scheduleReportCategory = "run"
-                    } label: {
-                        ReportInfoCard(icon: "clock.arrow.circlepath", title: String(localized: "运行记录"),
-                                       value: HumanDate.dateTime(report.run_start),
-                                       tint: ScheduleBoardTheme.run,
-                                       selected: model.scheduleReportCategory == "run")
+                    ScheduleCategoryCard(icon: "checkmark.seal.fill", title: String(localized: "完结批注"), value: completionValue, tint: ScheduleBoardTheme.completed,
+                                         selected: model.scheduleReportCategory == "completed") {
+                        model.scheduleReportCategory = "completed"
                     }
-                    .buttonStyle(.plain)
+                    ScheduleCategoryCard(icon: "clock.arrow.circlepath", title: String(localized: "运行记录"),
+                                         value: model.scheduleReport.map { HumanDate.dateTime($0.run_start) },
+                                         tint: ScheduleBoardTheme.run,
+                                         selected: model.scheduleReportCategory == "run") {
+                        model.scheduleReportCategory = "run"
+                    }
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -182,16 +207,16 @@ struct ScheduleReportContent: View {
         scheduleReportMatches(item, query: query)
     }
 
-    private var overviewEntries: [ScheduleEntry] {
-        overviewScheduleEntries(all: model.scheduleBoardEntries, query: query)
-    }
-
-    private var overviewDisplayEntries: [ScheduleEntry] {
-        overviewPresentationEntries(overviewEntries)
+    private var nextUpEntries: [ScheduleEntry] {
+        nextUpDisplayEntries(model: model, query: query)
     }
 
     private var ddlEntries: [ScheduleEntry] {
         deadlineScheduleEntries(all: model.scheduleBoardEntries, query: query)
+    }
+
+    private var completionEntries: [ScheduleEntry] {
+        completionAnnotationEntries(model: model, query: query)
     }
 
     private var pending: [ScheduleEntry] {
@@ -249,9 +274,6 @@ struct ScheduleReportContent: View {
                     .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 10))
                 }
                 switch model.scheduleReportCategory {
-                case "advice":
-                    AIAdvicePane()
-                        .frame(maxWidth: .infinity, alignment: .leading)
                 case "pending":
                     if pending.isEmpty {
                         ContentUnavailableView("没有待确认", systemImage: "checkmark.seal", description: Text("当前没有需要确认的项目。"))
@@ -266,10 +288,22 @@ struct ScheduleReportContent: View {
                     } else {
                         ForEach(voluntary) { item in VoluntaryScheduleInlineRow(item: item) }
                     }
+                case "completed":
+                    if completionEntries.isEmpty {
+                        ContentUnavailableView("没有完结批注", systemImage: "checkmark.seal",
+                                               description: Text("过去 7 天到未来 7 天没有 DDL 任务。"))
+                            .frame(maxWidth: .infinity, minHeight: 180)
+                    } else {
+                        CompletionAnnotationsCard(entries: completionEntries)
+                    }
                 case "run":
                     if let report = model.scheduleReport {
                         RunRecordPane(report: report)
                             .frame(maxWidth: .infinity, alignment: .leading)
+                    } else {
+                        ContentUnavailableView("还没有运行记录", systemImage: "clock.arrow.circlepath",
+                                               description: Text("运行一次聊天日程提取后，这里会显示上次运行的时间窗口和新增日程。"))
+                            .frame(maxWidth: .infinity, minHeight: 180)
                     }
                 case "matter":
                     if !fourteenDayMatters.isEmpty {
@@ -290,14 +324,14 @@ struct ScheduleReportContent: View {
                         ForEach(visibleMatters) { matter in ImportantMatterRow(matter: matter) }
                     }
                 default:
-                    // 概述：概览（今日全天在前、跳过 DDL）+ 截止事项倒计时。
-                    if !overviewDisplayEntries.isEmpty {
-                        OverviewCard(entries: overviewDisplayEntries)
+                    // 概述：接下来（AI 选出的三件事，未完成时沿用本机概览兜底）+ 截止事项倒计时。
+                    if !nextUpEntries.isEmpty {
+                        NextUpCard(entries: nextUpEntries)
                     }
                     if !ddlEntries.isEmpty {
                         DDLCountdownCard(entries: ddlEntries)
                     }
-                    if overviewDisplayEntries.isEmpty && ddlEntries.isEmpty {
+                    if nextUpEntries.isEmpty && ddlEntries.isEmpty {
                         ContentUnavailableView("没有即将到来的日程", systemImage: "calendar",
                                                description: Text(query.isEmpty ? String(localized: "日程报告里还没有未来的日程。") : String(localized: "没有匹配的日程内容。")))
                             .frame(maxWidth: .infinity, minHeight: 180)
@@ -354,6 +388,64 @@ struct ScheduleDetailCard<Accessory: View, Content: View>: View {
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .plainCard()
+    }
+}
+
+/// 「完结批注」右栏：一条 DDL 一行，用 macOS 原生复选框保存完成状态。
+struct CompletionAnnotationsCard: View {
+    @EnvironmentObject private var model: AppModel
+    let entries: [ScheduleEntry]
+
+    private var completedCount: Int {
+        entries.filter { model.isScheduleCompleted($0) }.count
+    }
+
+    var body: some View {
+        ScheduleDetailCard(icon: "checkmark.seal.fill",
+                           title: String(localized: "完结批注"),
+                           tint: ScheduleBoardTheme.completed) {
+            SchedulePaneBadge(text: String(format: String(localized: "已完成 %lld / %lld"),
+                                           completedCount, entries.count))
+        } content: {
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(Array(entries.enumerated()), id: \.element.scheduleKey) { index, item in
+                    CompletionDDLRow(item: item)
+                    if index < entries.count - 1 {
+                        Divider()
+                    }
+                }
+            }
+        }
+    }
+}
+
+private struct CompletionDDLRow: View {
+    @EnvironmentObject private var model: AppModel
+    let item: ScheduleEntry
+
+    private var completion: Binding<Bool> {
+        Binding(get: { model.isScheduleCompleted(item) },
+                set: { model.setScheduleCompleted(item, $0) })
+    }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            Toggle(isOn: completion) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(item.deadlineDisplayTitle)
+                        .font(.glassCardTitle)
+                        .lineLimit(2)
+                    Text(HumanDate.range(start: item.start, end: item.end))
+                        .font(.sectionCaption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .toggleStyle(.checkbox)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Spacer(minLength: 8)
+            SchedulePaneBadge(text: item.calendar ?? String(localized: "日程"))
+        }
+        .padding(.vertical, 9)
     }
 }
 

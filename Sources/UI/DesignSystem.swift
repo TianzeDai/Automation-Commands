@@ -37,7 +37,6 @@ struct PlainCardModifier: ViewModifier {
 }
 
 /// 胶囊玻璃：两端为真正的半圆，与窗口右上角圆形刷新键的圆角保持一致。
-/// 日程看板 AI 建议的“频率 / 时刻”已改用待确认卡同款原生控件，这里仅保留通用实现。
 struct LiquidGlassPillModifier: ViewModifier {
     let tint: Color?
     let fill: Color?
