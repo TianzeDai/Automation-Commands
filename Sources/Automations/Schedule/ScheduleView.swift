@@ -153,6 +153,20 @@ struct ScheduleView: View {
                     footer: { EmptyView() }
                 )
             }
+        case "ai":
+            SearchableTask(title: String(localized: "AI分析"), subtitle: String(localized: "把提取到的聊天记录都交给 AI 提取日程，不再由本机规则自行判断；“不读取的群聊关键词”仍会跳过。")) {
+                TaskCard(
+                    icon: "sparkles",
+                    title: String(localized: "AI分析"),
+                    subtitle: String(localized: "把提取到的聊天记录都交给 AI 提取日程，不再由本机规则自行判断；“不读取的群聊关键词”仍会跳过。"),
+                    tint: CardPalette.teal.color,
+                    accessory: {
+                        Toggle("", isOn: $model.scheduleAIAnalysis)
+                            .labelsHidden().toggleStyle(CircleCheckToggleStyle())
+                    },
+                    footer: { EmptyView() }
+                )
+            }
         case "daily":
             SearchableTask(title: String(localized: "每日自动执行"), subtitle: String(localized: "每天固定时间自动提取")) {
                 TaskCard(

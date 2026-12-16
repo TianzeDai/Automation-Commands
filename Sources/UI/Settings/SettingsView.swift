@@ -295,13 +295,6 @@ struct AutomationSettingsPane: View {
         Group {
             SettingsSection(String(localized: "聊天日程提取"),
                             footer: String(localized: "用逗号分隔。企业微信只读取“消息”会话。")) {
-                SettingsRow(String(localized: "AI分析"),
-                            subtitle: String(localized: "把提取到的聊天记录都交给 AI 提取日程，不再由本机规则自行判断；“不读取的群聊关键词”仍会跳过。")) {
-                    Toggle("", isOn: $model.scheduleAIAnalysis)
-                        .labelsHidden()
-                        .toggleStyle(.switch)
-                }
-                SettingsDivider()
                 TextField("不读取的群聊关键词", text: $model.chatFilterKeywords, prompt: Text("年级交流群"))
             }
 

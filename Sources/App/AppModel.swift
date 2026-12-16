@@ -313,7 +313,7 @@ final class AppModel: ObservableObject {
     @Published var yktTaskOrder: [String] = ["course", "discover", "video", "speed", "browser"] {
         didSet { defaults.set(yktTaskOrder, forKey: "native_yktTaskOrder") }
     }
-    @Published var scheduleTaskOrder: [String] = ["extract", "unattended", "wechat", "qq", "wecom", "organize", "daily", "time"] {
+    @Published var scheduleTaskOrder: [String] = ["extract", "unattended", "wechat", "qq", "wecom", "organize", "ai", "daily", "time"] {
         didSet { defaults.set(scheduleTaskOrder, forKey: "native_scheduleTaskOrder") }
     }
     // 开始运行时冻结的聊天日程选项，供监视器显示本次运行的实际范围。
@@ -454,7 +454,7 @@ final class AppModel: ObservableObject {
         if !moocTaskOrder.contains("course") { moocTaskOrder.insert("course", at: 0) }
         if !yktTaskOrder.contains("course") { yktTaskOrder.insert("course", at: 0) }
         let savedScheduleOrder = defaults.stringArray(forKey: "native_scheduleTaskOrder")
-        scheduleTaskOrder = Self.normalizeOrder(savedScheduleOrder, fallback: ["extract", "unattended", "wechat", "qq", "wecom", "organize", "daily", "time"])
+        scheduleTaskOrder = Self.normalizeOrder(savedScheduleOrder, fallback: ["extract", "unattended", "wechat", "qq", "wecom", "organize", "ai", "daily", "time"])
         // 旧版本没有「无人值守」：首次升级时把它放在「提取聊天记录」后面，
         // 而不是排到整列末尾。只迁移一次，之后完全尊重用户的拖动顺序。
         if !defaults.bool(forKey: "native_scheduleUnattendedOrderMigrated") {
@@ -463,6 +463,15 @@ final class AppModel: ObservableObject {
                 scheduleTaskOrder.insert("unattended", at: min(extractIndex + 1, scheduleTaskOrder.count))
             }
             defaults.set(true, forKey: "native_scheduleUnattendedOrderMigrated")
+        }
+        // 「AI分析」原来在设置页，后来移到卡片列表：首次升级时放到
+        // 「整理写入的记录」后面，之后完全尊重用户的拖动顺序。
+        if !defaults.bool(forKey: "native_scheduleAIAnalysisOrderMigrated") {
+            if let organizeIndex = scheduleTaskOrder.firstIndex(of: "organize") {
+                scheduleTaskOrder.removeAll { $0 == "ai" }
+                scheduleTaskOrder.insert("ai", at: min(organizeIndex + 1, scheduleTaskOrder.count))
+            }
+            defaults.set(true, forKey: "native_scheduleAIAnalysisOrderMigrated")
         }
         if let savedURL = defaults.string(forKey: "native_courseImportURL"), !savedURL.isEmpty { courseImportURL = savedURL }
         // 钥匙串在 ad-hoc 重签后可能弹授权框；放到后台读，避免卡住启动。
