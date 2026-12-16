@@ -263,6 +263,11 @@ final class AppModel: ObservableObject {
     /// 自动化中心的搜索框内容。
     @Published var automationSearchText = ""
     @Published var scheduleDailyEnabled: Bool = false { didSet { save(scheduleDailyEnabled, "native_scheduleDailyEnabled") } }
+    /// 「AI分析」：把本次提取到的全部聊天记录直接交给 AI 提取日程，
+    /// 不再由本机规则补充、推断或改写日程。关闭时保持原来的规则辅助流程。
+    @Published var scheduleAIAnalysis = false {
+        didSet { save(scheduleAIAnalysis, "native_scheduleAIAnalysis") }
+    }
     @Published var chatFilterKeywords: String = "" { didSet { save(chatFilterKeywords, "native_chatFilterKeywords") } }
     @Published var scheduleDailyTime: Date = Date() { didSet { defaults.set(scheduleDailyTime.timeIntervalSince1970, forKey: "native_scheduleDailyTime") } }
     @Published var scheduleDraftDates: [String: Date] = [:]
@@ -427,6 +432,7 @@ final class AppModel: ObservableObject {
         if let v = defaults.object(forKey: "native_extractQQ") as? Bool { extractQQ = v }
         if let v = defaults.object(forKey: "native_extractWecom") as? Bool { extractWecom = v }
         if defaults.object(forKey: "native_scheduleUnattended") as? Bool == true { scheduleUnattended = true }
+        if defaults.object(forKey: "native_scheduleAIAnalysis") as? Bool == true { scheduleAIAnalysis = true }
         if let t = defaults.object(forKey: "native_scheduleDailyTime") as? Double {
             scheduleDailyTime = Date(timeIntervalSince1970: t)
         }
@@ -3945,6 +3951,8 @@ final class AppModel: ObservableObject {
         // Status is rendered by the monitor; keep the banner for errors only.
         scheduleMessage = ""
         let skipChatKeywords = chatFilterKeywords
+        // 本次运行开始时的快照：运行中再改「AI分析」不影响已经开始的提取。
+        let aiAnalysis = scheduleAIAnalysis
         let selectedApps = selectedChatApps
         let loginTimeout = chatLoginTimeout
         let progressPath = runDir + "/.schedule_progress.json"
@@ -3991,6 +3999,7 @@ final class AppModel: ObservableObject {
                 if let script = exportScript {
                     var args = [script.path, "--apps", selectedApps.joined(separator: ","), "--out", runDir, "--max-chats", "60", "--max-scrolls", "40", "--max-pages", "12", "--skip-keywords", skipChatKeywords, "--login-timeout", String(loginTimeout), "--progress", progressPath]
                     if unattended { args.append("--unattended") }
+                    if aiAnalysis { args.append("--ai-analysis") }
                     let r = run(PythonRuntime.executable, args)
                     outDir = runDir
                     if r.0 != 0 { err = r.1 }
@@ -4024,6 +4033,7 @@ final class AppModel: ObservableObject {
                     var args = [script.path]
                     if !outDir.isEmpty { args += ["--logs", outDir] }
                     if !doExtract { args.append("--organize-only") }
+                    if aiAnalysis { args.append("--ai-analysis") }
                     let r = run(PythonRuntime.executable, args)
                     if r.0 != 0 { err = r.1 }
                 } else { err = String(localized: "找不到日程提取脚本") }

@@ -40,6 +40,8 @@ KEYCHAIN_SERVICE = "com.automationcommands.deepseek"
 CALENDARS = list(CATEGORIES)
 US, RS = "\x1f", "\x1e"
 OLD_DDL = re.compile(r'^(?:【🚩DDL】|🚩DDL[｜|]|⏰\s*DDL\s*[｜|]|⏰\s*\d{1,2}:\d{2}(?:截止)?\s*[｜|]|⏰\s*[^｜|]{1,12}[｜|])')
+# 「AI分析」按批次发送完整聊天记录，确保不会因为 70,000 字符的旧上限而丢掉后段聊天。
+AI_ANALYSIS_CHUNK_CHARS = 20000
 
 
 def now_local():
@@ -120,6 +122,45 @@ def ask_deepseek(key, text, course_text=''):
             '\n\n上一次输出不是合法 JSON。请重新只输出一个 JSON 对象，不要 Markdown，不要解释。')
         raw = _post_chat(key, payload)
         return parse_json_loose(raw)
+
+
+def split_transcript(text, limit=AI_ANALYSIS_CHUNK_CHARS):
+    """Split a transcript into chunks without dropping any characters.
+
+    The model context is limited, so 「AI分析」 sends the transcript in batches.
+    Keep line boundaries when possible and never cut off the tail: every chat
+    record must reach the model.
+    """
+    text = text or ''
+    if len(text) <= limit:
+        return [text] if text else []
+    chunks, current, size = [], [], 0
+    for line in text.splitlines(keepends=True):
+        # A single OCR line may itself be longer than the limit.
+        while len(line) > limit:
+            if current:
+                chunks.append(''.join(current))
+                current, size = [], 0
+            chunks.append(line[:limit])
+            line = line[limit:]
+        if size + len(line) > limit and current:
+            chunks.append(''.join(current))
+            current, size = [], 0
+        current.append(line)
+        size += len(line)
+    if current:
+        chunks.append(''.join(current))
+    return chunks
+
+
+def ask_deepseek_all(key, text, course_text='', limit=AI_ANALYSIS_CHUNK_CHARS):
+    """Run the extraction prompt over every chat record, merging the replies."""
+    events, pending = [], []
+    for chunk in split_transcript(text, limit):
+        raw = ask_deepseek(key, chunk, course_text)
+        events.extend(raw.get('events') or [])
+        pending.extend(raw.get('pending') or [])
+    return {'events': events, 'pending': pending}
 
 
 def as_dt(v):
@@ -1476,6 +1517,8 @@ def main():
     ap.add_argument("--logs", default="")
     ap.add_argument("--no-write", action="store_true")
     ap.add_argument("--organize-only", action="store_true")
+    ap.add_argument("--ai-analysis", action="store_true",
+                    help="把全部聊天记录交给 AI 提取日程，关闭本机的规则补漏、推断和改写")
     args=ap.parse_args()
     now=now_local(); logs=Path(args.logs) if args.logs else latest_logs()
     if not logs or not logs.exists():
@@ -1488,18 +1531,27 @@ def main():
     existing=calendar_events(now-dt.timedelta(days=30), now+dt.timedelta(days=400))
     anchors=course_anchor_events(existing)
     course_text=course_context(anchors, now)
-    raw=ask_deepseek(key,text[:70000],course_text)
-    events,pending=normalize_candidates(raw,now,text)
-    pending, inferred_relative = infer_relative_pending(pending, logs, now)
-    events.extend(inferred_relative)
-    for extra in extra_explicit_deadlines(text,sources,now):
-        if any(e["fingerprint"]==extra["fingerprint"] for e in events): continue
-        # Avoid double-creating one deadline the model already returned with a
-        # different title, e.g. the same deadline named by its topic vs by its form.
-        if any(e["end"]==extra["end"] and (e["content"] in extra["content"] or extra["content"] in e["content"]) for e in events): continue
-        events.append(extra)
-    events, suppressed_all_day = suppress_same_day_all_day(events)
-    events, pending, when_in_class_fixed = apply_when_in_class(events, pending, anchors, now)
+    if args.ai_analysis:
+        # 「AI分析」：所有聊天记录都交给 AI；本机不再用规则补漏或推断日程。
+        raw=ask_deepseek_all(key,text,course_text)
+        events,pending=normalize_candidates(raw,now,text)
+        inferred_relative = []
+        when_in_class_fixed = []
+    else:
+        raw=ask_deepseek(key,text[:70000],course_text)
+        events,pending=normalize_candidates(raw,now,text)
+        pending, inferred_relative = infer_relative_pending(pending, logs, now)
+        events.extend(inferred_relative)
+        for extra in extra_explicit_deadlines(text,sources,now):
+            if any(e["fingerprint"]==extra["fingerprint"] for e in events): continue
+            # Avoid double-creating one deadline the model already returned with a
+            # different title, e.g. the same deadline named by its topic vs by its form.
+            if any(e["end"]==extra["end"] and (e["content"] in extra["content"] or extra["content"] in e["content"]) for e in events): continue
+            events.append(extra)
+        events, suppressed_all_day = suppress_same_day_all_day(events)
+        events, pending, when_in_class_fixed = apply_when_in_class(events, pending, anchors, now)
+    if args.ai_analysis:
+        events, suppressed_all_day = suppress_same_day_all_day(events)
     events, pending, suppressed_removed = filter_suppressed(events, pending)
     unique, seen_fp = [], set()
     for e in events:
@@ -1524,7 +1576,10 @@ def main():
     pending = list(pending_by_key.values())
     repaired_simulations = []
     pending,resolved_pending = reconcile_pending_with_calendar(pending, existing)
-    pending, promoted_exams = promote_pending_exams(pending, existing, text, now)
+    if args.ai_analysis:
+        promoted_exams = []
+    else:
+        pending, promoted_exams = promote_pending_exams(pending, existing, text, now)
     existing_titles = {normalized_title(e["title"]) for e in events}
     for pe in promoted_exams:
         if normalized_title(pe["title"]) not in existing_titles:

@@ -20,6 +20,9 @@ APPS = {
 TIME_RE = re.compile(r'(今天|昨天|前天)?\s*(\d{1,2}):(\d{2})$')
 DATE_RE = re.compile(r'(\d{1,2})/(\d{1,2})$')
 SKIP_KEYWORDS = []
+# 「AI分析」：把全部聊天记录交给 AI 判断；关闭内置的 QQ「年级」自动跳过规则。
+# 用户明确写在「不读取的群聊关键词」里的会话仍然跳过。
+AI_ANALYSIS = False
 PROGRESS_PATH = None
 LOGIN_TIMEOUT = 120
 # 无人值守登录时，先在后景点登录键；这么多次/秒都点不成功才请 UI 把窗口提到前台。
@@ -208,7 +211,7 @@ def should_skip_chat(app_key, name):
             hits = sum(1 for g in grams if g in compact)
             if hits >= max(2, len(grams)-1):
                 return True
-    if app_key == "qq" and "年级" in name:
+    if app_key == "qq" and "年级" in name and not AI_ANALYSIS:
         return True
     if app_key == "wecom" and WECOM_NON_MESSAGE.search(name):
         return True
@@ -1418,10 +1421,13 @@ def main():
     ap.add_argument("--progress", default="")
     ap.add_argument("--unattended", action="store_true")
     ap.add_argument("--dry", action="store_true")
+    ap.add_argument("--ai-analysis", action="store_true",
+                    help="把全部聊天记录交给 AI 提取日程，关闭内置的本地群聊判断")
     args = ap.parse_args()
-    global SKIP_KEYWORDS, PROGRESS_PATH, UNATTENDED
+    global SKIP_KEYWORDS, PROGRESS_PATH, UNATTENDED, AI_ANALYSIS
     SKIP_KEYWORDS = [x.strip() for x in args.skip_keywords.split(",") if x.strip()]
     UNATTENDED = args.unattended
+    AI_ANALYSIS = args.ai_analysis
     now = datetime.datetime.now()
     cutoff = now - datetime.timedelta(hours=24)
     stamp = now.strftime("%Y-%m-%d_%H%M%S")

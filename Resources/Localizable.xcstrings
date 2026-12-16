@@ -11552,6 +11552,38 @@
           }
         }
       }
+    },
+    "AI分析": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AI Analysis"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AI分析"
+          }
+        }
+      }
+    },
+    "把提取到的聊天记录都交给 AI 提取日程，不再由本机规则自行判断；“不读取的群聊关键词”仍会跳过。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Send all extracted chat records to AI for schedule extraction instead of judging them with local rules; chats matching “Group Chat Keywords to Skip” are still skipped."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "把提取到的聊天记录都交给 AI 提取日程，不再由本机规则自行判断；“不读取的群聊关键词”仍会跳过。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"
