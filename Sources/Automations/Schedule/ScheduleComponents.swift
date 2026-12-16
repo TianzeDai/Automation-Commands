@@ -503,7 +503,61 @@ struct MatterCountdownCard: View {
     }
 }
 
-/// 「接下来」：AI 从过去 7 天到未来 7 天的日程里选出的三件事。
+/// 「建议」：AI 结合过去 7 天到未来 7 天的日程和当前具体时刻给出的三件具体行动。
+/// 每行前面是 AI 从 500 个常用 SF Symbols 中按语义选出的原生图标。
+struct SuggestionCard: View {
+    let suggestions: [AIAdviceSuggestion]
+    let loading: Bool
+    let error: String?
+
+    private var hasSuggestions: Bool { !suggestions.isEmpty }
+
+    var body: some View {
+        ScheduleDetailCard(icon: "sparkles",
+                           title: String(localized: "建议"),
+                           tint: ScheduleBoardTheme.overview) {
+            if hasSuggestions {
+                SchedulePaneBadge(text: String(format: String(localized: "共 %lld 项"),
+                                               suggestions.count))
+            } else if loading {
+                ProgressView().controlSize(.small)
+            }
+        } content: {
+            if hasSuggestions {
+                VStack(alignment: .leading, spacing: 12) {
+                    ForEach(Array(suggestions.enumerated()), id: \.offset) { _, suggestion in
+                        HStack(alignment: .top, spacing: 12) {
+                            SchedulePaneIcon(symbol: suggestion.symbol,
+                                             tint: ScheduleBoardTheme.overview)
+                            Text(suggestion.text)
+                                .font(.glassCardTitle)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 0)
+                        }
+                    }
+                }
+            } else {
+                Text(placeholderText)
+                    .font(.sectionCaption)
+                    .foregroundStyle(error?.isEmpty == false && !loading ? Color.red : Color.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .topLeading)
+            }
+        }
+    }
+
+    private var placeholderText: String {
+        if loading {
+            return String(localized: "正在结合当前时间和日程生成建议…")
+        }
+        if let error, !error.isEmpty {
+            return error
+        }
+        return String(localized: "暂无 AI 建议")
+    }
+}
+
+/// 「接下来」：沿用原来的概览逻辑（今日全天在前、跳过 DDL、再接 3 个有时间日程）。
 /// 每一行沿用概览卡的倒计时、图标和更改/移除操作。
 struct NextUpCard: View {
     @EnvironmentObject private var model: AppModel

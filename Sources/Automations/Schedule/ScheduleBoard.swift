@@ -86,17 +86,11 @@ private func deadlineScheduleEntries(all: [ScheduleEntry], query: String) -> [Sc
     }
 }
 
-/// 「接下来」：优先显示 AI 从过去 7 天到未来 7 天里选出的三件事；
-/// AI 还没回来或不可用时沿用本机概览兜底。
+/// 「接下来」保留原来的概览逻辑：今日全天日程在前，再接 3 个接下来的有时间日程；
+/// DDL 仍由下面的「截止事项倒计时」单独展示。
 @MainActor
 private func nextUpDisplayEntries(model: AppModel, query: String) -> [ScheduleEntry] {
-    if let advice = model.adviceContent {
-        let picks = model.advicePickedEntries(from: advice)
-        if !picks.isEmpty {
-            return picks.filter { scheduleReportMatches($0, query: query) }
-        }
-    }
-    return overviewPresentationEntries(overviewScheduleEntries(all: model.scheduleBoardEntries, query: query))
+    overviewPresentationEntries(overviewScheduleEntries(all: model.scheduleBoardEntries, query: query))
 }
 
 /// 「完结批注」的 DDL：与 AI 分析共用过去 7 天到未来 7 天的窗口。
@@ -324,7 +318,10 @@ struct ScheduleReportContent: View {
                         ForEach(visibleMatters) { matter in ImportantMatterRow(matter: matter) }
                     }
                 default:
-                    // 概述：接下来（AI 选出的三件事，未完成时沿用本机概览兜底）+ 截止事项倒计时。
+                    // 概述：AI 的具体行动建议 → 原来的概览「接下来」 → 截止事项倒计时。
+                    SuggestionCard(suggestions: model.adviceContent?.suggestions ?? [],
+                                   loading: model.adviceLoading,
+                                   error: model.adviceError)
                     if !nextUpEntries.isEmpty {
                         NextUpCard(entries: nextUpEntries)
                     }

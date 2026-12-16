@@ -102,6 +102,8 @@ final class AppModel: ObservableObject {
     /// 自动分析失败后，避免看板每分钟刷新时反复请求同一批日程。
     private var adviceFailedSignature: String?
     private var adviceFailedAt: Date?
+    /// 钥匙串拒绝/取消授权后不要反复弹系统密码框。
+    private var adviceKeyRetryAfter: Date?
     @Published var scheduleRunning = false
     @Published var scheduleCancelled = false
     @Published var notificationsAuthorized: Bool?
@@ -2558,16 +2560,16 @@ final class AppModel: ObservableObject {
         }
     }
 
-    // MARK: - 自动「接下来」AI 分析
+    // MARK: - 自动「建议」AI 分析
 
-    /// 自动分析只看日程看板「接下来」需要的那批事项：过去 7 天到未来 7 天。
+    /// 自动分析采集的日程窗口：过去 7 天到未来 7 天。
     private func adviceCandidates() -> [ScheduleEntry] {
         let window = ScheduleWindow.advice()
         return scheduleBoardEntries.filter { item in
             guard let start = item.startDate else { return false }
             let end = item.endDate ?? start
             guard end >= window.start, start < window.end else { return false }
-            // 已勾选完成的 DDL 不再交给 AI 推荐。
+            // 已勾选完成的 DDL 不再进入建议上下文。
             if item.isDeadlineSchedule && isScheduleCompleted(item) { return false }
             return true
         }.sorted { lhs, rhs in
@@ -2578,30 +2580,33 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// 过去 7 天的普通事件只作为背景，已经结束的不能被选成“接下来”的事。
-    /// 逾期 DDL 仍然可执行，所以继续允许。
-    private func adviceSelectable(_ item: ScheduleEntry, now: Date = Date()) -> Bool {
-        if item.isDeadlineSchedule { return true }
-        return (item.endDate ?? item.startDate ?? .distantFuture) >= now
+    /// 建议会随具体时刻变化。按 30 分钟分桶缓存，桶切换时自动重新分析。
+    private func adviceTimeBucket(_ date: Date) -> String {
+        let components = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute],
+                                                         from: date)
+        let minute = ((components.minute ?? 0) / 30) * 30
+        return String(format: "%04d-%02d-%02d %02d:%02d",
+                      components.year ?? 0, components.month ?? 0, components.day ?? 0,
+                      components.hour ?? 0, minute)
     }
 
-    private func adviceSignature(for entries: [ScheduleEntry]) -> String {
+    private func adviceSignature(for entries: [ScheduleEntry], now: Date = Date()) -> String {
         let window = ScheduleWindow.advice()
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "yyyy-MM-dd"
-        var lines = ["\(formatter.string(from: window.start))|\(formatter.string(from: window.end))"]
+        var lines = ["\(formatter.string(from: window.start))|\(formatter.string(from: window.end))|\(adviceTimeBucket(now))"]
         lines.append(contentsOf: entries.map { item in
-            let status = isScheduleCompleted(item) ? "done" : "open"
             return [item.scheduleKey, item.title, item.start ?? "", item.end ?? "",
-                    item.calendar ?? "", item.suggestedLocation, status].joined(separator: "\u{1f}")
+                    item.calendar ?? "", item.suggestedLocation,
+                    item.isDeadlineSchedule ? "ddl" : "event"].joined(separator: "\u{1f}")
         })
         return lines.joined(separator: "\n")
     }
 
     private func adviceContext(_ entries: [ScheduleEntry], now: Date) -> String {
         guard !entries.isEmpty else { return "（窗口内没有日程）" }
-        return entries.enumerated().map { index, item in
+        return entries.map { item in
             let start = item.startDate ?? now
             let end = item.endDate ?? start
             var tags: [String] = []
@@ -2616,63 +2621,39 @@ final class AppModel: ObservableObject {
             if let calendar = item.calendar, !calendar.isEmpty { tags.append(calendar) }
             let location = item.suggestedLocation
             let suffix = location.isEmpty ? "" : " 地点：\(location)"
-            return "[\(index + 1)] \(HumanDate.range(start: item.start, end: item.end)) \(item.title)（\(tags.joined(separator: "，"))）\(suffix)"
+            return "- \(HumanDate.range(start: item.start, end: item.end)) \(item.title)（\(tags.joined(separator: "，"))）\(suffix)"
         }.joined(separator: "\n")
     }
 
-    /// 把缓存里选中的 key 映射回当前日历快照；日历删改后找不到的项直接忽略。
-    func advicePickedEntries(from content: AIAdviceContent) -> [ScheduleEntry] {
-        let byKey = Dictionary(scheduleBoardEntries.map { ($0.scheduleKey, $0) },
-                               uniquingKeysWith: { first, _ in first })
-        return content.picks.compactMap { key in
-            guard let item = byKey[key] else { return nil }
-            if item.isDeadlineSchedule && isScheduleCompleted(item) { return nil }
-            return item
-        }
+    /// 复用卡片图标选择器里的 500 个常用 SF Symbols，作为模型选图标的候选集。
+    private var adviceSymbolPrompt: String {
+        CardSymbolCatalog.groups.map { category, names in
+            "\(category.title)：\(names.joined(separator: "、"))"
+        }.joined(separator: "\n")
     }
 
-    private func adviceSelectionsAreStale(_ content: AIAdviceContent,
-                                          candidates: [ScheduleEntry]) -> Bool {
-        let now = Date()
-        let candidateKeys = Set(candidates.map(\.scheduleKey))
-        let byKey = Dictionary(scheduleBoardEntries.map { ($0.scheduleKey, $0) },
-                               uniquingKeysWith: { first, _ in first })
-        for key in content.picks {
-            guard let item = byKey[key], candidateKeys.contains(key) else { return true }
-            if item.isDeadlineSchedule {
-                if isScheduleCompleted(item) { return true }
-            } else if (item.endDate ?? item.startDate ?? .distantFuture) < now {
-                return true
-            }
-        }
-        return false
+    private var adviceSymbolNames: Set<String> {
+        Set(CardSymbolCatalog.items.map(\.name))
     }
 
-    /// 看板刷新时自动调用；有缓存且日程窗口一致时不重复请求。
+    /// 看板刷新时自动调用；有缓存且日程窗口与时间分桶一致时不重复请求。
     func refreshAIAdviceIfNeeded(force: Bool = false) {
+        if force { adviceKeyRetryAfter = nil }
         guard !adviceLoading else { return }
+        guard selection == .scheduleReport else { return }
         guard scheduleReportCategory == "overview" else { return }
         guard liveScheduleUpdatedAt != nil else { return }
+        let now = Date()
         let candidates = adviceCandidates()
-        let signature = adviceSignature(for: candidates)
-        if !force, let content = adviceContent,
-           content.windowSignature == signature,
-           !adviceSelectionsAreStale(content, candidates: candidates) {
+        let signature = adviceSignature(for: candidates, now: now)
+        if !force, let content = adviceContent, content.windowSignature == signature {
             return
         }
         if !force, let failed = adviceFailedSignature, failed == signature,
            let at = adviceFailedAt, Date().timeIntervalSince(at) < 300 {
             return
         }
-        let now = Date()
-        if candidates.isEmpty {
-            let content = AIAdviceContent(picks: [],
-                                          generatedAt: adviceISOString(now),
-                                          windowSignature: signature)
-            adviceContent = content
-            saveAdviceContent(content)
-            adviceFailedSignature = nil
-            adviceFailedAt = nil
+        if !force, let retryAfter = adviceKeyRetryAfter, Date() < retryAfter {
             return
         }
         adviceLoading = true
@@ -2688,10 +2669,11 @@ final class AppModel: ObservableObject {
                     self.adviceError = String(localized: "请先在“设置…”中配置 DeepSeek API Key。")
                     self.adviceFailedSignature = signature
                     self.adviceFailedAt = Date()
+                    self.adviceKeyRetryAfter = Date().addingTimeInterval(3600)
                     return
                 }
-                self.requestAdvicePicks(key: key, candidates: candidates,
-                                        signature: signature, now: now)
+                self.requestAdviceSuggestions(key: key, candidates: candidates,
+                                              signature: signature, now: now)
             }
         }
     }
@@ -2703,23 +2685,27 @@ final class AppModel: ObservableObject {
         return formatter.string(from: date)
     }
 
-    private func requestAdvicePicks(key: String, candidates: [ScheduleEntry],
-                                    signature: String, now: Date) {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "zh_CN")
-        formatter.dateFormat = "yyyy年M月d日 HH:mm"
+    private func requestAdviceSuggestions(key: String, candidates: [ScheduleEntry],
+                                          signature: String, now: Date) {
+        let timeFormatter = DateFormatter()
+        timeFormatter.locale = Locale(identifier: "zh_CN")
+        timeFormatter.dateFormat = "yyyy年M月d日 EEEE HH:mm"
         let prompt = """
-        你是校园日程助理。当前时间：\(formatter.string(from: now))。
-        下面是用户日历中过去 7 天到未来 7 天（含今天）的日程，已按时间排序；每行开头的 [n] 是编号。已完成的 DDL 已排除。
+        你是校园日程与行动规划助手。当前的具体时刻：\(timeFormatter.string(from: now))。
+        下面是用户日历中过去 7 天到未来 7 天（含今天）的日程，按时间排序；已完成的 DDL 已排除。过去已经结束的日程只作为背景参考。
         \(adviceContext(candidates, now: now))
 
-        请从这些日程中选出当下最建议先做的三件事，按优先级从高到低排序：
-        1. 即将截止或已经逾期的作业、DDL；
-        2. 即将开始的考试、课程、会议等重要事项；
-        3. 需要提前准备、与近期安排冲突的任务。
-        不要选择已经结束且无法再处理的普通事件；只能选择上面列出的编号，不要编造。
-        输出严格 JSON，不要 Markdown，不要解释：
-        {"picks":[3,1,7]}
+        请结合当前的具体时刻和这些日程，给出当下最建议立即做的三件具体事情。它们必须是马上可以执行的具体行动，不是日程条目；不要只是重复日程标题。
+        要求：
+        1. 结合现在是星期几、几点几分判断此刻适合做什么（例如深夜优先安排能立刻收尾、不影响休息的事）；
+        2. 优先考虑即将截止或已经逾期的作业/DDL、接下来几小时内的课程/考试/会议，以及需要现在准备的复习或整理；
+        3. 三件事按建议先做的顺序排列，每条说明“做什么、做到什么程度”，不超过 40 个汉字；
+        4. 为每条建议从下面的 SF Symbols 清单中选一个最能表达意思的图标，symbol 必须原样复制清单中的名称；
+        5. 只输出严格 JSON，不要 Markdown，不要解释：
+        {"suggestions":[{"text":"...","symbol":"..."},...]}
+
+        【可选 SF Symbols（共 \(CardSymbolCatalog.items.count) 个）】
+        \(adviceSymbolPrompt)
         """
         guard let url = URL(string: "https://api.deepseek.com/chat/completions") else {
             finishAdviceRequestFailure(String(localized: "AI 接口地址无效"), signature: signature)
@@ -2728,8 +2714,8 @@ final class AppModel: ObservableObject {
         let body: [String: Any] = [
             "model": "deepseek-chat",
             "messages": [["role": "user", "content": prompt]],
-            "max_tokens": 300,
-            "temperature": 0.2,
+            "max_tokens": 500,
+            "temperature": 0.4,
             "response_format": ["type": "json_object"]
         ]
         guard let payload = try? JSONSerialization.data(withJSONObject: body) else {
@@ -2787,22 +2773,31 @@ final class AppModel: ObservableObject {
                                                     signature: signature)
                     return
                 }
-                var chosen: [String] = []
-                var seen = Set<Int>()
-                for index in reply.picks {
-                    guard chosen.count < 3 else { break }
-                    guard (1...candidates.count).contains(index), !seen.contains(index) else { continue }
-                    seen.insert(index)
-                    let item = candidates[index - 1]
-                    guard self.adviceSelectable(item) else { continue }
-                    chosen.append(item.scheduleKey)
+                let allowedSymbols = self.adviceSymbolNames
+                var suggestions: [AIAdviceSuggestion] = []
+                var seen = Set<String>()
+                for item in reply.suggestions {
+                    guard suggestions.count < 3 else { break }
+                    let text = item.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !text.isEmpty, seen.insert(text).inserted else { continue }
+                    let rawSymbol = item.symbol.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let lowercased = rawSymbol.lowercased()
+                    let symbol: String
+                    if allowedSymbols.contains(rawSymbol) {
+                        symbol = rawSymbol
+                    } else if allowedSymbols.contains(lowercased) {
+                        symbol = lowercased
+                    } else {
+                        symbol = "sparkles"
+                    }
+                    suggestions.append(AIAdviceSuggestion(text: text, symbol: symbol))
                 }
-                guard !chosen.isEmpty else {
-                    self.finishAdviceRequestFailure(String(localized: "AI 没有选出有效日程"),
+                guard !suggestions.isEmpty else {
+                    self.finishAdviceRequestFailure(String(localized: "AI 没有给出有效建议"),
                                                     signature: signature)
                     return
                 }
-                let content = AIAdviceContent(picks: chosen,
+                let content = AIAdviceContent(suggestions: suggestions,
                                               generatedAt: self.adviceISOString(Date()),
                                               windowSignature: signature)
                 self.adviceLoading = false
@@ -2811,6 +2806,7 @@ final class AppModel: ObservableObject {
                 self.saveAdviceContent(content)
                 self.adviceFailedSignature = nil
                 self.adviceFailedAt = nil
+                self.adviceKeyRetryAfter = nil
             }
         }.resume()
     }
