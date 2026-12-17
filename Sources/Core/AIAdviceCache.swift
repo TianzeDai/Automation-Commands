@@ -22,12 +22,14 @@ struct AIAdvicePayload: Decodable {
     var suggestions: [AIAdviceSuggestion]
 }
 
-/// 桌面小组件大号布局里显示的「接下来」日程（来自看板「接下来」卡片，排除全天日程）。
-struct AIWidgetNextUpItem: Codable, Equatable {
+/// 桌面小组件大号布局里显示的「截止事项倒计时」条目。
+struct AIWidgetDeadlineItem: Codable, Equatable {
     var title: String
+    /// 到期时间（yyyy-MM-dd'T'HH:mm:ss），小组件按当前时间实时算倒计时。
+    var deadline: String
+    /// 到期时间的可读文案，例如「今天 16:00」。
     var timeText: String
-    var location: String
-    var symbol: String
+    var isCompleted: Bool
 }
 
 enum AIAdviceCache {
@@ -43,9 +45,9 @@ enum AIAdviceCache {
     static let widgetSnapshotURL = URL(fileURLWithPath: realHome)
         .appendingPathComponent("Library/Application Support/自动化指令/ai_advice.json")
 
-    /// 大号小组件的「接下来」快照，和 AI 建议分开保存：两侧独立变化。
-    static let widgetNextUpURL = URL(fileURLWithPath: realHome)
-        .appendingPathComponent("Library/Application Support/自动化指令/widget_next_up.json")
+    /// 大号小组件的「截止事项倒计时」快照，和 AI 建议分开保存：两侧独立变化。
+    static let widgetDeadlinesURL = URL(fileURLWithPath: realHome)
+        .appendingPathComponent("Library/Application Support/自动化指令/widget_deadlines.json")
 
     /// 沙盒进程里的 `NSHomeDirectory()` 是容器目录，桌面小组件必须用真实用户目录。
     static var realHome: String {
@@ -69,9 +71,9 @@ enum AIAdviceCache {
         return try? JSONDecoder().decode(AIAdviceContent.self, from: data)
     }
 
-    static func loadWidgetNextUp() -> [AIWidgetNextUpItem] {
-        guard let data = try? Data(contentsOf: widgetNextUpURL) else { return [] }
-        return (try? JSONDecoder().decode([AIWidgetNextUpItem].self, from: data)) ?? []
+    static func loadWidgetDeadlines() -> [AIWidgetDeadlineItem] {
+        guard let data = try? Data(contentsOf: widgetDeadlinesURL) else { return [] }
+        return (try? JSONDecoder().decode([AIWidgetDeadlineItem].self, from: data)) ?? []
     }
 
     /// 把建议镜像给桌面小组件。失败不打断主流程。
@@ -89,20 +91,20 @@ enum AIAdviceCache {
         }
     }
 
-    /// 把「接下来」的三条日程镜像给大号小组件；内容没变就不写盘、不刷时间线。
+    /// 把「截止事项倒计时」镜像给大号小组件；内容没变就不写盘、不刷时间线。
     @discardableResult
-    static func writeWidgetNextUpIfChanged(_ items: [AIWidgetNextUpItem]) -> Bool {
-        if let data = try? Data(contentsOf: widgetNextUpURL),
-           let existing = try? JSONDecoder().decode([AIWidgetNextUpItem].self, from: data),
+    static func writeWidgetDeadlinesIfChanged(_ items: [AIWidgetDeadlineItem]) -> Bool {
+        if let data = try? Data(contentsOf: widgetDeadlinesURL),
+           let existing = try? JSONDecoder().decode([AIWidgetDeadlineItem].self, from: data),
            existing == items {
             return false
         }
         guard let data = try? JSONEncoder().encode(items) else { return false }
-        let directory = widgetNextUpURL.deletingLastPathComponent()
+        let directory = widgetDeadlinesURL.deletingLastPathComponent()
         do {
             try FileManager.default.createDirectory(at: directory,
                                                     withIntermediateDirectories: true)
-            try data.write(to: widgetNextUpURL, options: .atomic)
+            try data.write(to: widgetDeadlinesURL, options: .atomic)
             return true
         } catch {
             return false

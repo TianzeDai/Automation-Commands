@@ -1,7 +1,7 @@
 // 自动化指令 · AdviceWidget
 // macOS 桌面小组件：显示「日程看板 › 概述 › 建议」的 AI 建议；
-// 大号布局在三建议下方再显示「接下来」卡片的前三条非全天日程。
-// 主应用把建议与「接下来」分别镜像到 Application Support，小组件只读快照。
+// 大号布局在三建议下方显示「截止事项倒计时」（标题简化为「倒计时」）。
+// 主应用把建议与倒计时分别镜像到 Application Support，小组件只读快照。
 
 import AppKit
 import SwiftUI
@@ -13,7 +13,7 @@ private let overviewBlue = Color(red: 0x28 / 255.0, green: 0x88 / 255.0, blue: 1
 struct AdviceWidgetEntry: TimelineEntry {
     let date: Date
     let content: AIAdviceContent?
-    let nextUp: [AIWidgetNextUpItem]
+    let deadlines: [AIWidgetDeadlineItem]
 }
 
 struct AdviceWidgetProvider: TimelineProvider {
@@ -23,32 +23,47 @@ struct AdviceWidgetProvider: TimelineProvider {
         AIAdviceSuggestion(text: "用20分钟预习明天无机化学重点章节", symbol: "sparkles")
     ]
 
-    private static let sampleNextUp: [AIWidgetNextUpItem] = [
-        AIWidgetNextUpItem(title: "团生会", timeText: "今天 14:30–15:30", location: "二教302", symbol: "person.fill"),
-        AIWidgetNextUpItem(title: "大学英语视听说（高级）（1-2节）", timeText: "明天 08:00–09:40", location: "三教C104", symbol: "graduationcap.fill"),
-        AIWidgetNextUpItem(title: "无机及分析化学A（3-4节）", timeText: "明天 10:00–11:40", location: "二教403", symbol: "graduationcap.fill")
-    ]
+    private static let sampleDeadlines: [AIWidgetDeadlineItem] = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd'T'HH:mm:ss"
+        let now = Date()
+        return [
+            AIWidgetDeadlineItem(title: "英语写作作业 (iWrite)",
+                                 deadline: formatter.string(from: now.addingTimeInterval(2 * 3600)),
+                                 timeText: "今天 16:00",
+                                 isCompleted: true),
+            AIWidgetDeadlineItem(title: "微积分作业 P143",
+                                 deadline: formatter.string(from: now.addingTimeInterval(6 * 3600)),
+                                 timeText: "今天 20:00",
+                                 isCompleted: false),
+            AIWidgetDeadlineItem(title: "工程基础论文",
+                                 deadline: formatter.string(from: now.addingTimeInterval(30 * 3600)),
+                                 timeText: "明天 23:59",
+                                 isCompleted: false)
+        ]
+    }()
 
     private static let sample = AIAdviceContent(suggestions: sampleSuggestions,
                                                  generatedAt: "",
                                                  windowSignature: nil)
 
     func placeholder(in context: Context) -> AdviceWidgetEntry {
-        AdviceWidgetEntry(date: Date(), content: Self.sample, nextUp: Self.sampleNextUp)
+        AdviceWidgetEntry(date: Date(), content: Self.sample, deadlines: Self.sampleDeadlines)
     }
 
     func getSnapshot(in context: Context, completion: @escaping (AdviceWidgetEntry) -> Void) {
         let content = AIAdviceCache.loadWidgetSnapshot() ?? (context.isPreview ? Self.sample : nil)
-        let storedNextUp = AIAdviceCache.loadWidgetNextUp()
-        let nextUp = storedNextUp.isEmpty && context.isPreview ? Self.sampleNextUp : storedNextUp
-        completion(AdviceWidgetEntry(date: Date(), content: content, nextUp: nextUp))
+        let storedDeadlines = AIAdviceCache.loadWidgetDeadlines()
+        let deadlines = storedDeadlines.isEmpty && context.isPreview ? Self.sampleDeadlines : storedDeadlines
+        completion(AdviceWidgetEntry(date: Date(), content: content, deadlines: deadlines))
     }
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<AdviceWidgetEntry>) -> Void) {
         let now = Date()
         let entry = AdviceWidgetEntry(date: now,
                                        content: AIAdviceCache.loadWidgetSnapshot(),
-                                       nextUp: AIAdviceCache.loadWidgetNextUp())
+                                       deadlines: AIAdviceCache.loadWidgetDeadlines())
         // 建议按当前时刻变化，主应用写入新内容时也会立刻 reload；
         // 这里每半小时兜底刷新一次，保证跨过时间分桶后不会长期停在旧内容。
         let calendar = Calendar.current
@@ -149,7 +164,7 @@ struct AdviceWidgetEntryView: View {
         }
     }
 
-    /// 大号：建议和「接下来」都按同样的标题/图标样式排版，多余高度均匀分给各行间隙。
+    /// 大号：建议和「倒计时」用一致的分区标题样式，多余高度均匀分给各行间隙。
     private var largeLayout: some View {
         VStack(alignment: .leading, spacing: 0) {
             header
@@ -163,13 +178,13 @@ struct AdviceWidgetEntryView: View {
                         Spacer(minLength: 8)
                     }
                 }
-                if !entry.nextUp.isEmpty {
+                if !entry.deadlines.isEmpty {
                     Spacer(minLength: 12)
-                    nextUpHeader
+                    deadlineHeader
                     Spacer(minLength: 8)
-                    ForEach(Array(entry.nextUp.prefix(3).enumerated()), id: \.offset) { index, item in
-                        nextUpRow(item)
-                        if index < min(entry.nextUp.count, 3) - 1 {
+                    ForEach(Array(entry.deadlines.prefix(3).enumerated()), id: \.offset) { index, item in
+                        deadlineRow(item)
+                        if index < min(entry.deadlines.count, 3) - 1 {
                             Spacer(minLength: 8)
                         }
                     }
@@ -190,8 +205,8 @@ struct AdviceWidgetEntryView: View {
         sectionHeader(icon: "sparkles", title: "建议")
     }
 
-    private var nextUpHeader: some View {
-        sectionHeader(icon: "square.grid.2x2.fill", title: "接下来")
+    private var deadlineHeader: some View {
+        sectionHeader(icon: "timer", title: "倒计时")
     }
 
     private func sectionHeader(icon: String, title: String) -> some View {
@@ -219,16 +234,36 @@ struct AdviceWidgetEntryView: View {
         }
     }
 
-    private func nextUpRow(_ item: AIWidgetNextUpItem) -> some View {
-        HStack(alignment: .center, spacing: 8) {
-            iconBox(symbol: item.symbol, size: 24)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(item.title)
-                    .font(.system(size: bodySize, weight: .medium))
-                    .foregroundStyle(.primary)
+    private func deadlineRow(_ item: AIWidgetDeadlineItem) -> some View {
+        let countdown = deadlineCountdown(for: item)
+        return HStack(alignment: .center, spacing: 8) {
+            VStack(spacing: 0) {
+                Text(countdown.value)
+                    .font(.system(size: 16, weight: .semibold, design: .rounded))
+                    .foregroundStyle(overviewBlue)
+                    .monospacedDigit()
                     .lineLimit(1)
-                    .minimumScaleFactor(0.9)
-                Text(nextUpDetail(item))
+                    .minimumScaleFactor(0.7)
+                Text(countdown.unit)
+                    .font(.system(size: 9, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            .frame(width: 48)
+            VStack(alignment: .leading, spacing: 1) {
+                HStack(spacing: 4) {
+                    Text(item.title)
+                        .font(.system(size: bodySize, weight: .medium))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.9)
+                    if item.isCompleted {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.green)
+                    }
+                }
+                Text(item.timeText)
                     .font(.system(size: 10, weight: .medium))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -237,9 +272,26 @@ struct AdviceWidgetEntryView: View {
         }
     }
 
-    private func nextUpDetail(_ item: AIWidgetNextUpItem) -> String {
-        let location = item.location.trimmingCharacters(in: .whitespacesAndNewlines)
-        return location.isEmpty ? item.timeText : "\(item.timeText) · \(location)"
+    private func deadlineCountdown(for item: AIWidgetDeadlineItem, now: Date = Date()) -> (value: String, unit: String) {
+        guard let deadline = parseDeadline(item.deadline) else { return ("—", "") }
+        let seconds = deadline.timeIntervalSince(now)
+        if seconds <= 0 {
+            let elapsed = -seconds
+            if elapsed < 3600 { return ("已逾期", "\(max(1, Int(elapsed / 60))) 分钟") }
+            if elapsed < 86_400 { return ("已逾期", "\(max(1, Int(elapsed / 3600))) 小时") }
+            return ("已逾期", "\(max(1, Int(elapsed / 86_400))) 天")
+        }
+        if seconds < 60 { return ("即将", "") }
+        if seconds < 3600 { return ("\(Int(seconds / 60))", "分钟后") }
+        if seconds < 86_400 { return ("\(Int(seconds / 3600))", "小时后") }
+        return ("\(Int(seconds / 86_400))", "天后")
+    }
+
+    private func parseDeadline(_ raw: String) -> Date? {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd'T'HH:mm:ss"
+        return formatter.date(from: raw)
     }
 
     private func iconBox(symbol: String, size: CGFloat) -> some View {
@@ -294,7 +346,7 @@ struct AdviceWidgets: Widget {
             AdviceWidgetEntryView(entry: entry)
         }
         .configurationDisplayName("日程建议")
-        .description("显示最重要、最紧急的 AI 建议；大号还会列出接下来的日程。")
+        .description("显示最重要、最紧急的 AI 建议；大号还会列出截止事项倒计时。")
         .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
     }
 }

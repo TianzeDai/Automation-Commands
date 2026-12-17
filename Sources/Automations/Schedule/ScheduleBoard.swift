@@ -92,6 +92,11 @@ func scheduleNextUpEntries(from entries: [ScheduleEntry], query: String = "") ->
     overviewPresentationEntries(overviewScheduleEntries(all: entries, query: query))
 }
 
+/// 「截止事项倒计时」卡片实际展示的条目（3 天内未到期的 DDL）。
+func scheduleDeadlineEntries(from entries: [ScheduleEntry], query: String = "") -> [ScheduleEntry] {
+    deadlineScheduleEntries(all: entries, query: query)
+}
+
 /// 「接下来」保留原来的概览逻辑：今日全天日程在前，再接 3 个接下来的有时间日程；
 /// DDL 仍由下面的「截止事项倒计时」单独展示。
 @MainActor

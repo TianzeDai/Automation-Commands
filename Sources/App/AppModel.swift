@@ -2388,7 +2388,7 @@ final class AppModel: ObservableObject {
                 self.liveScheduleWindowEnd = to
                 self.liveScheduleUpdatedAt = Date()
                 self.syncCompletedDDLTitles()
-                self.syncWidgetNextUpSnapshot()
+                self.syncWidgetDeadlineSnapshot()
                 self.refreshAIAdviceIfNeeded()
             }
         }
@@ -2425,20 +2425,19 @@ final class AppModel: ObservableObject {
         return result
     }
 
-    /// 大号桌面小组件只显示「接下来」卡片里的前三条非全天日程，顺序和卡片完全一致。
-    private func syncWidgetNextUpSnapshot() {
-        let rows = scheduleNextUpEntries(from: scheduleBoardEntries)
-            .filter { !$0.isAllDay }
-            .prefix(3)
+    /// 大号桌面小组件显示「截止事项倒计时」卡片里的前三条 DDL，顺序和卡片完全一致。
+    private func syncWidgetDeadlineSnapshot() {
+        let rows = scheduleDeadlineEntries(from: scheduleBoardEntries).prefix(3)
         let items = rows.map { item in
-            AIWidgetNextUpItem(
-                title: item.title,
+            let deadline = item.end ?? item.start ?? ""
+            return AIWidgetDeadlineItem(
+                title: item.deadlineDisplayTitle,
+                deadline: deadline,
                 timeText: HumanDate.range(start: item.start, end: item.end),
-                location: item.suggestedLocation,
-                symbol: ScheduleCategoryRule.symbol(for: item.calendar ?? "个人")
+                isCompleted: isScheduleCompleted(item)
             )
         }
-        if AIAdviceCache.writeWidgetNextUpIfChanged(items) {
+        if AIAdviceCache.writeWidgetDeadlinesIfChanged(items) {
             WidgetCenter.shared.reloadTimelines(ofKind: AIAdviceCache.widgetKind)
         }
     }
@@ -2458,7 +2457,7 @@ final class AppModel: ObservableObject {
                 body: String(format: String(localized: "刷新日程看板失败：%@"), error.localizedDescription))
         }
         syncScheduleDrafts()
-        syncWidgetNextUpSnapshot()
+        syncWidgetDeadlineSnapshot()
     }
 
     /// 自动刷新用：文件没改动就不重新解码，避免每分钟无条件刷新界面。
@@ -2470,7 +2469,7 @@ final class AppModel: ObservableObject {
         scheduleReport = nil
         scheduleReport = decoded
         syncScheduleDrafts()
-        syncWidgetNextUpSnapshot()
+        syncWidgetDeadlineSnapshot()
     }
 
     /// AI 再审核完成后，把确认好的时间直接写进看板草稿。
@@ -2874,6 +2873,7 @@ final class AppModel: ObservableObject {
                 self.completedScheduleKeys.remove(item.scheduleKey)
             }
             self.refreshAIAdviceIfNeeded()
+            self.syncWidgetDeadlineSnapshot()
         }
         guard let uid = item.uid, !uid.isEmpty else {
             applyLocal()
@@ -3114,7 +3114,7 @@ final class AppModel: ObservableObject {
         scheduleDraftEndDates[item.id] = nil
         scheduleDraftCategories[item.id] = nil
         scheduleDraftLocations[item.id] = nil
-        syncWidgetNextUpSnapshot()
+        syncWidgetDeadlineSnapshot()
     }
 
     private func scheduleContentKey(_ title: String) -> String {
