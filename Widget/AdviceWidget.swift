@@ -332,9 +332,10 @@ struct AdviceWidgetEntryView: View {
     private var widgetBackground: some View {
         ZStack {
             Color(nsColor: .windowBackgroundColor)
-            LinearGradient(colors: [overviewBlue.opacity(0.20), overviewBlue.opacity(0.02)],
-                           startPoint: .topLeading,
-                           endPoint: .bottomTrailing)
+            // 纵向渐变：顶部最浅，越往下蓝色越深。
+            LinearGradient(colors: [overviewBlue.opacity(0.02), overviewBlue.opacity(0.20)],
+                           startPoint: .top,
+                           endPoint: .bottom)
         }
     }
 }
