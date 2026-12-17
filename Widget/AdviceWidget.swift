@@ -9,14 +9,16 @@ import WidgetKit
 
 private let adviceDeepLink = URL(string: "automationcommands://schedule/overview")
 
-// 背景参数取自 macOS 原生「快捷指令」小组件的蓝色 chiclet 纵向渐变：
-// 截图在 Display P3 下采样为顶部 (80,114,212) -> 底部 (60,93,190)，
-// 换算到 sRGB 后作为 SwiftUI 的顶部/底部颜色。
-private let shortcutBlueTop = Color(red: 80 / 255.0, green: 114 / 255.0, blue: 212 / 255.0)
-private let shortcutBlueBottom = Color(red: 60 / 255.0, green: 93 / 255.0, blue: 190 / 255.0)
-private let widgetPrimary = Color.white
-private let widgetSecondary = Color.white.opacity(0.78)
-private let widgetTertiary = Color.white.opacity(0.55)
+// 沿用原生小组件的纵向渐变结构，主色换回应用原来的主题蓝。
+private let widgetBlueTop = Color(red: 0x39 / 255.0, green: 0x8F / 255.0, blue: 1.0)
+private let widgetBlueBase = Color(red: 0x28 / 255.0, green: 0x88 / 255.0, blue: 1.0)
+private let widgetBlueBottom = Color(red: 0x1B / 255.0, green: 0x83 / 255.0, blue: 1.0)
+private let widgetInk = Color(red: 0.03, green: 0.07, blue: 0.14)
+private let widgetAccent = Color(red: 0.04, green: 0.20, blue: 0.48)
+private let widgetPrimary = widgetInk
+private let widgetSecondary = widgetInk.opacity(0.78)
+private let widgetTertiary = widgetInk.opacity(0.55)
+private let widgetIconBoxFill = Color.white.opacity(0.18)
 
 struct AdviceWidgetEntry: TimelineEntry {
     let date: Date
@@ -221,7 +223,7 @@ struct AdviceWidgetEntryView: View {
         HStack(alignment: .center, spacing: 6) {
             Image(systemName: icon)
                 .font(.system(size: titleSize - 2, weight: .semibold))
-                .foregroundStyle(widgetPrimary)
+                .foregroundStyle(widgetAccent)
             Text(title)
                 .font(.system(size: titleSize, weight: .bold))
                 .foregroundStyle(widgetPrimary)
@@ -248,7 +250,7 @@ struct AdviceWidgetEntryView: View {
             VStack(spacing: 0) {
                 Text(countdown.value)
                     .font(.system(size: 16, weight: .semibold, design: .rounded))
-                    .foregroundStyle(widgetPrimary)
+                    .foregroundStyle(widgetAccent)
                     .monospacedDigit()
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
@@ -305,10 +307,10 @@ struct AdviceWidgetEntryView: View {
     private func iconBox(symbol: String, size: CGFloat) -> some View {
         ZStack {
             RoundedRectangle(cornerRadius: size * 0.29, style: .continuous)
-                .fill(widgetPrimary.opacity(0.18))
+                .fill(widgetIconBoxFill)
             Image(systemName: symbol)
                 .font(.system(size: size * 0.46, weight: .semibold))
-                .foregroundStyle(widgetPrimary)
+                .foregroundStyle(widgetAccent)
         }
         .frame(width: size, height: size)
     }
@@ -339,9 +341,11 @@ struct AdviceWidgetEntryView: View {
     }
 
     private var widgetBackground: some View {
-        LinearGradient(colors: [shortcutBlueTop, shortcutBlueBottom],
-                       startPoint: .top,
-                       endPoint: .bottom)
+        LinearGradient(stops: [
+            .init(color: widgetBlueTop, location: 0),
+            .init(color: widgetBlueBase, location: 0.5),
+            .init(color: widgetBlueBottom, location: 1)
+        ], startPoint: .top, endPoint: .bottom)
     }
 }
 

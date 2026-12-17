@@ -645,8 +645,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         )
         NSApp.orderFrontStandardAboutPanel(options: [
             .applicationName: String(localized: "自动化指令"),
-            .applicationVersion: "2.3.5",
-            .version: "2612.16",
+            .applicationVersion: "2.3.6",
+            .version: "2612.17",
             .credits: credits
         ])
         NSApp.activate(ignoringOtherApps: true)
