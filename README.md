@@ -1,6 +1,6 @@
-# 自动化指令 2.2.2
+# 自动化指令 2.3.0
 
-一个本地 macOS 小工具，把课程视频、文档的重复点击交给脚本，作业和测试只帮你打开页面，不代答、不代交。应用图标使用 macOS 原生图标栈（Assets.car），并以 macOS 27“快捷指令”的图标为基准，只替换颜色。
+一个本地 macOS 小工具，把课程视频、文档的重复点击交给脚本，作业和测试只帮你打开页面，不代答、不代交；日程看板的「建议」还提供 macOS 桌面小组件。应用图标使用 macOS 原生图标栈（Assets.car），并以 macOS 27“快捷指令”的图标为基准，只替换颜色。
 
 界面使用 macOS 27 原生 SwiftUI 控件和 Liquid Glass API：`.glass` / `.glassProminent` 按钮、`.glassEffect` 任务卡、原生菜单式倍速/课程选择器。主窗口是系统默认的 **`NavigationSplitView` 画廊结构**：左栏是可折叠的系统侧栏（所有自动化 + 资料库），右栏是每个页面自己的卡片画廊；红绿灯直接和原生工具栏在一起，没有自绘标题栏、品牌区或底部状态条；自动跟随系统浅色/深色、强调色和透明材质。
 
@@ -53,6 +53,14 @@
 页面的选中副作用统一放在 `selection` 的 `didSet` 里；侧栏的 `List(selection:)` 和菜单都只改这一个路由值，没有第二套选中/焦点状态。
 
 添加新课程使用 **文件 → 添加课程…**，填入课程页面 URL；打开课程和自动化都使用该课程 URL 动态推导，不再依赖固定课程 ID。所有课程链接都明确在 Safari 中打开。
+
+## 桌面小组件
+
+- 主应用内嵌一个 WidgetKit 扩展 `AdviceWidget.appex`（`com.automationcommands.app.advice`）。装满后在桌面右键 →「编辑小组件…」→「自动化指令」→「日程建议」，可以把小 / 中 / 大三种尺寸拖到桌面。
+- 小组件展示的是「日程看板 › 概述 › 建议」里的三条 AI 建议：中号完整显示三条，大号额外显示生成时间，小号显示前两条和“还有 N 项”。标题、图标、蓝色主题和「日程看板 · 概述」副标题与看板右栏的「建议」卡片保持一致。
+- 建议生成后主应用会把内容镜像到 `~/Library/Application Support/自动化指令/ai_advice.json`，并调用 `WidgetCenter.reloadTimelines(ofKind:)`；应用启动时也会对齐一次镜像，避免旧缓存和桌面不一致。小组件只读这份快照，没有新建议时每 30 分钟兜底刷新一次。
+- 点击小组件通过 `automationcommands://schedule/overview` 打开主窗口并切到「日程看板 › 概述」。外部链接由 `AppDelegate.application(_:open:)` 交给已有的单 `Window` 场景（场景和内容都声明 `handlesExternalEvents`），不会因链接事件把窗口收起；只使用 SwiftUI 的 `.onOpenURL` 会把单窗口场景收起到后台。
+- 手工 appex 的构建要点：`swiftc -parse-as-library -application-extension -Xlinker -e -Xlinker _NSExtensionMain`；Info.plist 里 `CFBundlePackageType = XPC!`、`NSExtensionPointIdentifier = com.apple.widgetkit-extension`；宿主和扩展的 `CFBundleVersion` 必须一致。扩展是沙盒进程，用 `com.apple.security.temporary-exception.files.home-relative-path.read-only` 只读快照目录。`build.sh` 先给扩展签 entitlements 再签外层应用，`install.sh` 不再对主应用用 `--deep`，否则会覆盖扩展权限。
 
 ## 自动检索课程
 

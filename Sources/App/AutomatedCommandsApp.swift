@@ -18,11 +18,14 @@ struct AutomatedCommandsApp: App {
             RootView()
                 .environmentObject(appDelegate.model)
                 .background(WindowAccessor())
+                // 让自定义 URL 由这个已有窗口处理，system 不会另开或回收场景。
+                .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
         }
         // 只有第一次启动用这个默认尺寸；之后一律按 AppKit 的 frame autosave
         // 恢复用户上次拖出来的大小和位置，最小尺寸由 RootView 的 minWidth/minHeight 给出。
         .defaultSize(width: 1280, height: 800)
         .windowResizability(.contentMinSize)
+        .handlesExternalEvents(matching: ["*"])
 
         Settings {
             SettingsView()

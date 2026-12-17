@@ -8,6 +8,7 @@ import IOKit
 import Security
 import SwiftUI
 import UserNotifications
+import WidgetKit
 
 @MainActor
 final class AppModel: ObservableObject {
@@ -2561,6 +2562,11 @@ final class AppModel: ObservableObject {
            let cached = try? JSONDecoder().decode(AIAdviceContent.self, from: data) {
             adviceContent = cached
         }
+        // 桌面小组件读的是 Application Support 里的镜像；启动时对齐一次，
+        // 避免旧版本留下的看板缓存和小组件内容不一致。
+        if AIAdviceCache.syncWidgetSnapshotFromSource() {
+            WidgetCenter.shared.reloadTimelines(ofKind: AIAdviceCache.widgetKind)
+        }
     }
 
     // MARK: - 自动「建议」AI 分析
@@ -2826,6 +2832,9 @@ final class AppModel: ObservableObject {
         let dir = adviceCacheURL.deletingLastPathComponent()
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         try? data.write(to: adviceCacheURL, options: .atomic)
+        // 同步给桌面小组件并立刻刷新时间线，摘要卡和桌面看到同一条建议。
+        AIAdviceCache.writeWidgetSnapshot(content)
+        WidgetCenter.shared.reloadTimelines(ofKind: AIAdviceCache.widgetKind)
     }
 
     // MARK: - DDL 完结标记

@@ -443,6 +443,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var scheduledTask: String?
     private var scheduledPollTimer: Timer?
     private var scheduledHideTimer: Timer?
+    /// 小组件的 automationcommands:// 链接；等 SwiftUI 窗口挂载后统一处理。
+    private var pendingOpenURLs: [URL] = []
     private var scheduledStartedAt: Date?
     private var scheduledInactiveAt: Date?
     private var scheduledPIDURL: URL {
@@ -643,8 +645,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         )
         NSApp.orderFrontStandardAboutPanel(options: [
             .applicationName: String(localized: "自动化指令"),
-            .applicationVersion: "2.2.2",
-            .version: "2612.10",
+            .applicationVersion: "2.3.0",
+            .version: "2612.11",
             .credits: credits
         ])
         NSApp.activate(ignoringOtherApps: true)
@@ -786,6 +788,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+    /// 桌面小组件通过自定义 URL 打开「日程看板 › 概述」。
+    /// 不再走 SwiftUI 的 onOpenURL：单 Window 场景在外部链接到达时会被系统
+    /// 收起到后台，必须在这里显式把主窗口带回前台。
+    func application(_ application: NSApplication, open urls: [URL]) {
+        let links = urls.filter { $0.scheme == "automationcommands" }
+        guard !links.isEmpty else { return }
+        pendingOpenURLs.append(contentsOf: links)
+        DispatchQueue.main.async { [weak self] in
+            self?.handlePendingOpenURLs()
+        }
+    }
+
+    private func handlePendingOpenURLs() {
+        guard !pendingOpenURLs.isEmpty else { return }
+        pendingOpenURLs.removeAll()
+        guard scheduledTask == nil else { return }
+        model.selection = .scheduleReport
+        model.scheduleReportCategory = "overview"
+        model.refreshAIAdviceIfNeeded()
+        if let window = WindowBridge.main {
+            window.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            return
+        }
+        // 冷启动时 URL 可能早于主窗口挂载；等窗口出现后再把应用和窗口一起带到前台。
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+            WindowBridge.main?.makeKeyAndOrderFront(nil)
+            self?.activateApplication()
+        }
+    }
+
+    private func activateApplication() {
+        NSApp.activate(ignoringOtherApps: true)
+    }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         if let window = sender.windows.first { window.makeKeyAndOrderFront(nil) }

@@ -16,10 +16,13 @@ BGCLICK_SRC="$ROOT/Tools/BackgroundClick.swift"
 APPVIS_SRC="$ROOT/Tools/AppVisibility.swift"
 WINMOVE_SRC="$ROOT/Tools/WindowMove.swift"
 WINCAP_SRC="$ROOT/Tools/WindowCapture.swift"
+WIDGET_SRC="$ROOT/Widget/AdviceWidget.swift"
+WIDGET_ENTITLEMENTS="$ROOT/Packaging/AdviceWidget.entitlements"
 for f in "$ENGINE_SRC" "$BRIDGE" "$YJS" "$MJS" \
          "$ROOT/Scripts/Engine/embed_controllers.py" \
          "$ROOT/Scripts/Engine/discussion_agent.py" \
-         "$ROOT/Scripts/Shared/ai_usage.py" "$BGCLICK_SRC" "$APPVIS_SRC" "$WINMOVE_SRC" "$WINCAP_SRC"; do
+         "$ROOT/Scripts/Shared/ai_usage.py" "$BGCLICK_SRC" "$APPVIS_SRC" "$WINMOVE_SRC" "$WINCAP_SRC" \
+         "$WIDGET_SRC" "$WIDGET_ENTITLEMENTS"; do
   [[ -f "$f" ]] || { echo "缺少文件：$f" >&2; exit 1; }
 done
 (( ${#SWIFT_SOURCES[@]} > 0 )) || { echo "Sources/ 下没有 Swift 文件" >&2; exit 1; }
@@ -56,7 +59,7 @@ epb CFBundleIconFile string AppIcon
 /usr/libexec/PlistBuddy -c "Delete :CFBundleIconName" "$EPLIST" >/dev/null 2>&1 || true
 /usr/libexec/PlistBuddy -c "Add :LSUIElement bool true" "$EPLIST" 2>/dev/null \
   || /usr/libexec/PlistBuddy -c "Set :LSUIElement true" "$EPLIST"
-epb CFBundleShortVersionString string 2.2.2
+epb CFBundleShortVersionString string 2.3.0
 xattr -cr "$ENGINE_APP"
 codesign --force --deep --sign - "$ENGINE_APP" >/dev/null 2>&1 || true
 
@@ -115,8 +118,8 @@ ipb CFBundleDisplayName string 自动化指令
 ipb CFBundleExecutable string 自动化指令
 ipb CFBundleIconFile string AppIcon
 ipb CFBundleIconName string AppIcon
-ipb CFBundleShortVersionString string 2.2.2
-ipb CFBundleVersion string 2612.10
+ipb CFBundleShortVersionString string 2.3.0
+ipb CFBundleVersion string 2612.11
 ipb CFBundleDevelopmentRegion string zh-Hans
 ipb LSMinimumSystemVersion string 27.2
 ipb NSHighResolutionCapable bool true
@@ -132,10 +135,52 @@ ipb CFBundleGetInfoString string "自动化指令 · 保留一切权利"
 /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity dict" "$IPLIST"
 /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity:NSAllowsLocalNetworking bool true" "$IPLIST"
 /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity:NSAllowsArbitraryLoadsInWebContent bool true" "$IPLIST"
+# 小组件点击后回到「日程看板 › 概述」的自定义 URL。
+/usr/libexec/PlistBuddy -c "Add :CFBundleURLTypes array" "$IPLIST"
+/usr/libexec/PlistBuddy -c "Add :CFBundleURLTypes:0 dict" "$IPLIST"
+/usr/libexec/PlistBuddy -c "Add :CFBundleURLTypes:0:CFBundleURLName string com.automationcommands.app" "$IPLIST"
+/usr/libexec/PlistBuddy -c "Add :CFBundleURLTypes:0:CFBundleURLSchemes array" "$IPLIST"
+/usr/libexec/PlistBuddy -c "Add :CFBundleURLTypes:0:CFBundleURLSchemes:0 string automationcommands" "$IPLIST"
 printf 'APPL????' > "$UI_APP/Contents/PkgInfo"
 
-xattr -cr "$UI_APP"
-codesign --force --deep --sign -   --requirements '=designated => identifier "com.automationcommands.app"'   "$UI_APP"
+# ---------- 桌面小组件：日程看板 › 概述 › 建议 ----------
+WIDGET_APP="$UI_APP/Contents/PlugIns/AdviceWidget.appex"
+mkdir -p "$WIDGET_APP/Contents/MacOS" "$WIDGET_APP/Contents/Resources"
+# 手装 appex 需要 Xcode 的两半入口：@main 提供 WidgetKit 的注册代码，
+# 链接器入口切换到扩展宿主（NSExtensionMain），否则 chronod 不会采用这个扩展。
+swiftc -O -whole-module-optimization -parse-as-library -application-extension \
+  -framework SwiftUI -framework WidgetKit -framework AppKit \
+  -Xlinker -e -Xlinker _NSExtensionMain \
+  -o "$WIDGET_APP/Contents/MacOS/AdviceWidget" \
+  "$WIDGET_SRC" "$ROOT/Sources/Core/AIAdviceCache.swift"
+
+WPLIST="$WIDGET_APP/Contents/Info.plist"
+plutil -create xml1 "$WPLIST"
+wpb() {
+  local key="$1" type="$2" value="$3"
+  /usr/libexec/PlistBuddy -c "Add :$key $type $value" "$WPLIST"
+}
+wpb CFBundlePackageType string XPC!
+wpb CFBundleInfoDictionaryVersion string 6.0
+wpb CFBundleIdentifier string com.automationcommands.app.advice
+wpb CFBundleName string 自动化指令建议
+wpb CFBundleDisplayName string 自动化指令建议
+wpb CFBundleExecutable string AdviceWidget
+wpb CFBundleShortVersionString string 2.3.0
+wpb CFBundleVersion string 2612.11
+wpb CFBundleDevelopmentRegion string zh-Hans
+wpb LSMinimumSystemVersion string 27.2
+/usr/libexec/PlistBuddy -c "Add :CFBundleSupportedPlatforms array" "$WPLIST"
+/usr/libexec/PlistBuddy -c "Add :CFBundleSupportedPlatforms:0 string MacOSX" "$WPLIST"
+/usr/libexec/PlistBuddy -c "Add :NSExtension dict" "$WPLIST"
+/usr/libexec/PlistBuddy -c "Add :NSExtension:NSExtensionPointIdentifier string com.apple.widgetkit-extension" "$WPLIST"
+wpb NSHumanReadableCopyright string "© 2026 自动化指令 · 保留一切权利"
+printf 'XPC!????' > "$WIDGET_APP/Contents/PkgInfo"
+
+xattr -cr "$WIDGET_APP" "$UI_APP"
+# 先签小组件（带沙盒和只读快照路径），再签外层应用；外层不用 --deep，避免覆盖内层权限。
+codesign --force --sign - --entitlements "$WIDGET_ENTITLEMENTS" "$WIDGET_APP"
+codesign --force --sign -   --requirements '=designated => identifier "com.automationcommands.app"'   "$UI_APP"
 codesign --verify --deep --strict --verbose=2 "$UI_APP"
 echo "已生成：$UI_APP"
 echo "已生成：$ENGINE_APP"

@@ -23,7 +23,9 @@ rm -rf "$UI_DEST" "$ENGINE_DEST"
 ditto "$UI_SRC" "$UI_DEST"
 ditto "$ENGINE_SRC" "$ENGINE_DEST"
 xattr -cr "$UI_DEST" "$ENGINE_DEST"
-codesign --force --deep --sign - --requirements '=designated => identifier "com.automationcommands.app"' "$UI_DEST"
+# 只重签外层应用：内嵌的 AdviceWidget.appex 已经在 build.sh 里带着
+# 沙盒和只读快照路径签名，--deep 会把它覆盖掉。
+codesign --force --sign - --requirements '=designated => identifier "com.automationcommands.app"' "$UI_DEST"
 codesign --verify --deep --strict --verbose=2 "$UI_DEST"
 codesign --force --deep --sign - --requirements '=designated => identifier "com.automationcommands.engine"' "$ENGINE_DEST"
 codesign --verify --deep --strict --verbose=2 "$ENGINE_DEST"
