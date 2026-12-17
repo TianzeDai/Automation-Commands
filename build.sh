@@ -59,7 +59,7 @@ epb CFBundleIconFile string AppIcon
 /usr/libexec/PlistBuddy -c "Delete :CFBundleIconName" "$EPLIST" >/dev/null 2>&1 || true
 /usr/libexec/PlistBuddy -c "Add :LSUIElement bool true" "$EPLIST" 2>/dev/null \
   || /usr/libexec/PlistBuddy -c "Set :LSUIElement true" "$EPLIST"
-epb CFBundleShortVersionString string 2.3.0
+epb CFBundleShortVersionString string 2.3.1
 xattr -cr "$ENGINE_APP"
 codesign --force --deep --sign - "$ENGINE_APP" >/dev/null 2>&1 || true
 
@@ -118,8 +118,8 @@ ipb CFBundleDisplayName string 自动化指令
 ipb CFBundleExecutable string 自动化指令
 ipb CFBundleIconFile string AppIcon
 ipb CFBundleIconName string AppIcon
-ipb CFBundleShortVersionString string 2.3.0
-ipb CFBundleVersion string 2612.11
+ipb CFBundleShortVersionString string 2.3.1
+ipb CFBundleVersion string 2612.12
 ipb CFBundleDevelopmentRegion string zh-Hans
 ipb LSMinimumSystemVersion string 27.2
 ipb NSHighResolutionCapable bool true
@@ -166,8 +166,8 @@ wpb CFBundleIdentifier string com.automationcommands.app.advice
 wpb CFBundleName string 自动化指令建议
 wpb CFBundleDisplayName string 自动化指令建议
 wpb CFBundleExecutable string AdviceWidget
-wpb CFBundleShortVersionString string 2.3.0
-wpb CFBundleVersion string 2612.11
+wpb CFBundleShortVersionString string 2.3.1
+wpb CFBundleVersion string 2612.12
 wpb CFBundleDevelopmentRegion string zh-Hans
 wpb LSMinimumSystemVersion string 27.2
 /usr/libexec/PlistBuddy -c "Add :CFBundleSupportedPlatforms array" "$WPLIST"

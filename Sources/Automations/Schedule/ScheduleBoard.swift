@@ -86,11 +86,17 @@ private func deadlineScheduleEntries(all: [ScheduleEntry], query: String) -> [Sc
     }
 }
 
+/// 「接下来」卡片实际展示的条目：今日全天在前，再接 3 个接下来的有时间日程。
+/// 看板和桌面小组件大号布局共用这一份选择逻辑，保证两边顺序一致。
+func scheduleNextUpEntries(from entries: [ScheduleEntry], query: String = "") -> [ScheduleEntry] {
+    overviewPresentationEntries(overviewScheduleEntries(all: entries, query: query))
+}
+
 /// 「接下来」保留原来的概览逻辑：今日全天日程在前，再接 3 个接下来的有时间日程；
 /// DDL 仍由下面的「截止事项倒计时」单独展示。
 @MainActor
 private func nextUpDisplayEntries(model: AppModel, query: String) -> [ScheduleEntry] {
-    overviewPresentationEntries(overviewScheduleEntries(all: model.scheduleBoardEntries, query: query))
+    scheduleNextUpEntries(from: model.scheduleBoardEntries, query: query)
 }
 
 /// 「完结标记」的 DDL：所有未来已知的 DDL（截止时间还没过的才列出）。

@@ -2388,6 +2388,7 @@ final class AppModel: ObservableObject {
                 self.liveScheduleWindowEnd = to
                 self.liveScheduleUpdatedAt = Date()
                 self.syncCompletedDDLTitles()
+                self.syncWidgetNextUpSnapshot()
                 self.refreshAIAdviceIfNeeded()
             }
         }
@@ -2424,6 +2425,24 @@ final class AppModel: ObservableObject {
         return result
     }
 
+    /// 大号桌面小组件只显示「接下来」卡片里的前三条非全天日程，顺序和卡片完全一致。
+    private func syncWidgetNextUpSnapshot() {
+        let rows = scheduleNextUpEntries(from: scheduleBoardEntries)
+            .filter { !$0.isAllDay }
+            .prefix(3)
+        let items = rows.map { item in
+            AIWidgetNextUpItem(
+                title: item.title,
+                timeText: HumanDate.range(start: item.start, end: item.end),
+                location: item.suggestedLocation,
+                symbol: ScheduleCategoryRule.symbol(for: item.calendar ?? "个人")
+            )
+        }
+        if AIAdviceCache.writeWidgetNextUpIfChanged(items) {
+            WidgetCenter.shared.reloadTimelines(ofKind: AIAdviceCache.widgetKind)
+        }
+    }
+
     func reloadScheduleReport() {
         do {
             let data = try Data(contentsOf: scheduleReportURL)
@@ -2439,6 +2458,7 @@ final class AppModel: ObservableObject {
                 body: String(format: String(localized: "刷新日程看板失败：%@"), error.localizedDescription))
         }
         syncScheduleDrafts()
+        syncWidgetNextUpSnapshot()
     }
 
     /// 自动刷新用：文件没改动就不重新解码，避免每分钟无条件刷新界面。
@@ -2450,6 +2470,7 @@ final class AppModel: ObservableObject {
         scheduleReport = nil
         scheduleReport = decoded
         syncScheduleDrafts()
+        syncWidgetNextUpSnapshot()
     }
 
     /// AI 再审核完成后，把确认好的时间直接写进看板草稿。
@@ -2704,15 +2725,15 @@ final class AppModel: ObservableObject {
         下面是用户日历中过去 7 天到未来 7 天（含今天）的日程，按时间排序；已完成的 DDL 已排除。过去已经结束的日程只作为背景参考。
         \(adviceContext(candidates, now: now))
 
-        请结合当前的具体时刻和这些日程，给出当下最建议立即做的三件具体事情。它们必须是马上可以执行的具体行动，不是日程条目；不要只是重复日程标题。
+        请结合当前的具体时刻和这些日程，给出当下最值得马上做的三件具体事情。它们必须是马上可以执行的具体行动，不是日程条目；不要只是重复日程标题。
         要求：
         1. 结合现在是星期几、几点几分判断此刻适合做什么（例如深夜优先安排能立刻收尾、不影响休息的事）；
         2. 优先考虑即将截止或已经逾期的作业/DDL、接下来几小时内的课程/考试/会议，以及需要现在准备的复习或整理；
-        3. 三件事按建议先做的顺序排列，每条说明“做什么、做到什么程度”，不超过 40 个汉字；
-        4. 为每条建议从下面的 SF Symbols 清单中选一个最能表达意思的图标，symbol 必须原样复制清单中的名称；
-        5. 只输出严格 JSON，不要 Markdown，不要解释：
+        3. 必须把当前最重要、最紧急、最应该马上做的一件事放在第一条；第二、三条按紧迫程度递减排列（小号桌面小组件只显示第一条，看板也按这个顺序显示）；
+        4. 每条说明“做什么、做到什么程度”，不超过 40 个汉字；
+        5. 为每条建议从下面的 SF Symbols 清单中选一个最能表达意思的图标，symbol 必须原样复制清单中的名称；
+        6. 只输出严格 JSON，不要 Markdown，不要解释：
         {"suggestions":[{"text":"...","symbol":"..."},...]}
-
         【可选 SF Symbols（共 \(CardSymbolCatalog.items.count) 个）】
         \(adviceSymbolPrompt)
         """
@@ -3093,6 +3114,7 @@ final class AppModel: ObservableObject {
         scheduleDraftEndDates[item.id] = nil
         scheduleDraftCategories[item.id] = nil
         scheduleDraftLocations[item.id] = nil
+        syncWidgetNextUpSnapshot()
     }
 
     private func scheduleContentKey(_ title: String) -> String {

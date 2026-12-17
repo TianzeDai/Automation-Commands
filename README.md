@@ -1,4 +1,4 @@
-# 自动化指令 2.3.0
+# 自动化指令 2.3.1
 
 一个本地 macOS 小工具，把课程视频、文档的重复点击交给脚本，作业和测试只帮你打开页面，不代答、不代交；日程看板的「建议」还提供 macOS 桌面小组件。应用图标使用 macOS 原生图标栈（Assets.car），并以 macOS 27“快捷指令”的图标为基准，只替换颜色。
 
@@ -57,10 +57,11 @@
 ## 桌面小组件
 
 - 主应用内嵌一个 WidgetKit 扩展 `AdviceWidget.appex`（`com.automationcommands.app.advice`）。装满后在桌面右键 →「编辑小组件…」→「自动化指令」→「日程建议」，可以把小 / 中 / 大三种尺寸拖到桌面。
-- 小组件展示的是「日程看板 › 概述 › 建议」里的三条 AI 建议：中号完整显示三条，大号额外显示生成时间，小号显示前两条和“还有 N 项”。标题、图标、蓝色主题和「日程看板 · 概述」副标题与看板右栏的「建议」卡片保持一致。
-- 建议生成后主应用会把内容镜像到 `~/Library/Application Support/自动化指令/ai_advice.json`，并调用 `WidgetCenter.reloadTimelines(ofKind:)`；应用启动时也会对齐一次镜像，避免旧缓存和桌面不一致。小组件只读这份快照，没有新建议时每 30 分钟兜底刷新一次。
+- 小组件只显示「建议」，不再显示“共 N 项”角标和「日程看板 · 概述」副标题；图标与文字改为垂直居中对齐。小号只显示 AI 判定的最重要、最紧急的那一条，中号显示三条，大号在三条建议下方再显示「接下来」卡片的前三条非全天日程（标题、时间、地点），顺序与看板一致。
+- AI 提示词明确要求把当前最重要、最紧急、最应该马上做的事放在第一条，第二、三条按紧迫程度递减；看板「建议」直接按这个顺序显示，小号小组件取第一条。
+- 建议生成后主应用会把内容镜像到 `~/Library/Application Support/自动化指令/ai_advice.json`；日历/报告变化时再把「接下来」的前三条非全天日程镜像到 `~/Library/Application Support/自动化指令/widget_next_up.json`，每次变化都调用 `WidgetCenter.reloadTimelines(ofKind:)`。应用启动时会对齐一次建议镜像，避免旧缓存和桌面不一致。小组件只读这两份快照，没有更新时每 30 分钟兜底刷新一次。
 - 点击小组件通过 `automationcommands://schedule/overview` 打开主窗口并切到「日程看板 › 概述」。外部链接由 `AppDelegate.application(_:open:)` 交给已有的单 `Window` 场景（场景和内容都声明 `handlesExternalEvents`），不会因链接事件把窗口收起；只使用 SwiftUI 的 `.onOpenURL` 会把单窗口场景收起到后台。
-- 手工 appex 的构建要点：`swiftc -parse-as-library -application-extension -Xlinker -e -Xlinker _NSExtensionMain`；Info.plist 里 `CFBundlePackageType = XPC!`、`NSExtensionPointIdentifier = com.apple.widgetkit-extension`；宿主和扩展的 `CFBundleVersion` 必须一致。扩展是沙盒进程，用 `com.apple.security.temporary-exception.files.home-relative-path.read-only` 只读快照目录。`build.sh` 先给扩展签 entitlements 再签外层应用，`install.sh` 不再对主应用用 `--deep`，否则会覆盖扩展权限。
+- 手工 appex 的构建要点：`swiftc -parse-as-library -application-extension -Xlinker -e -Xlinker _NSExtensionMain`；Info.plist 里 `CFBundlePackageType = XPC!`、`NSExtensionPointIdentifier = com.apple.widgetkit-extension`；宿主和扩展的 `CFBundleVersion` 必须一致。扩展是沙盒进程，用 `com.apple.security.temporary-exception.files.home-relative-path.read-only` 只读快照目录。`build.sh` 先给扩展签 entitlements 再签外层应用，`install.sh` 不再对主应用用 `--deep`，否则会覆盖扩展权限；它还会在替换前结束旧的小组件扩展进程，避免 chronod 继续使用旧二进制。
 
 ## 自动检索课程
 

@@ -1,7 +1,7 @@
 // 自动化指令 · AdviceWidget
-// macOS 桌面小组件：显示「日程看板 › 概述 › 建议」的三条 AI 建议。
-// 主应用把建议镜像到 `~/Library/Application Support/自动化指令/ai_advice.json`，
-// 这里只读那个快照；点击小组件会通过 automationcommands:// 打开看板。
+// macOS 桌面小组件：显示「日程看板 › 概述 › 建议」的 AI 建议；
+// 大号布局在三建议下方再显示「接下来」卡片的前三条非全天日程。
+// 主应用把建议与「接下来」分别镜像到 Application Support，小组件只读快照。
 
 import AppKit
 import SwiftUI
@@ -13,6 +13,7 @@ private let overviewBlue = Color(red: 0x28 / 255.0, green: 0x88 / 255.0, blue: 1
 struct AdviceWidgetEntry: TimelineEntry {
     let date: Date
     let content: AIAdviceContent?
+    let nextUp: [AIWidgetNextUpItem]
 }
 
 struct AdviceWidgetProvider: TimelineProvider {
@@ -22,22 +23,32 @@ struct AdviceWidgetProvider: TimelineProvider {
         AIAdviceSuggestion(text: "用20分钟预习明天无机化学重点章节", symbol: "sparkles")
     ]
 
+    private static let sampleNextUp: [AIWidgetNextUpItem] = [
+        AIWidgetNextUpItem(title: "团生会", timeText: "今天 14:30–15:30", location: "二教302", symbol: "person.fill"),
+        AIWidgetNextUpItem(title: "大学英语视听说（高级）（1-2节）", timeText: "明天 08:00–09:40", location: "三教C104", symbol: "graduationcap.fill"),
+        AIWidgetNextUpItem(title: "无机及分析化学A（3-4节）", timeText: "明天 10:00–11:40", location: "二教403", symbol: "graduationcap.fill")
+    ]
+
     private static let sample = AIAdviceContent(suggestions: sampleSuggestions,
                                                  generatedAt: "",
                                                  windowSignature: nil)
 
     func placeholder(in context: Context) -> AdviceWidgetEntry {
-        AdviceWidgetEntry(date: Date(), content: Self.sample)
+        AdviceWidgetEntry(date: Date(), content: Self.sample, nextUp: Self.sampleNextUp)
     }
 
     func getSnapshot(in context: Context, completion: @escaping (AdviceWidgetEntry) -> Void) {
-        let content = context.isPreview ? Self.sample : (AIAdviceCache.loadWidgetSnapshot() ?? Self.sample)
-        completion(AdviceWidgetEntry(date: Date(), content: content))
+        let content = AIAdviceCache.loadWidgetSnapshot() ?? (context.isPreview ? Self.sample : nil)
+        let storedNextUp = AIAdviceCache.loadWidgetNextUp()
+        let nextUp = storedNextUp.isEmpty && context.isPreview ? Self.sampleNextUp : storedNextUp
+        completion(AdviceWidgetEntry(date: Date(), content: content, nextUp: nextUp))
     }
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<AdviceWidgetEntry>) -> Void) {
         let now = Date()
-        let entry = AdviceWidgetEntry(date: now, content: AIAdviceCache.loadWidgetSnapshot())
+        let entry = AdviceWidgetEntry(date: now,
+                                       content: AIAdviceCache.loadWidgetSnapshot(),
+                                       nextUp: AIAdviceCache.loadWidgetNextUp())
         // 建议按当前时刻变化，主应用写入新内容时也会立刻 reload；
         // 这里每半小时兜底刷新一次，保证跨过时间分桶后不会长期停在旧内容。
         let calendar = Calendar.current
@@ -58,7 +69,7 @@ struct AdviceWidgetEntryView: View {
     }
 
     private var visibleSuggestions: [AIAdviceSuggestion] {
-        family == .systemSmall ? Array(suggestions.prefix(2)) : Array(suggestions.prefix(3))
+        family == .systemSmall ? Array(suggestions.prefix(1)) : Array(suggestions.prefix(3))
     }
 
     private var titleSize: CGFloat {
@@ -67,7 +78,7 @@ struct AdviceWidgetEntryView: View {
 
     private var bodySize: CGFloat {
         switch family {
-        case .systemSmall: return 11
+        case .systemSmall: return 13
         case .systemLarge: return 13
         default: return 12.5
         }
@@ -81,28 +92,16 @@ struct AdviceWidgetEntryView: View {
         }
     }
 
+    private var iconSize: CGFloat {
+        family == .systemSmall ? 26 : 24
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: family == .systemSmall ? 6 : 8) {
-            header
-            if suggestions.isEmpty {
-                emptyState
+        Group {
+            if family == .systemSmall {
+                smallLayout
             } else {
-                VStack(alignment: .leading, spacing: family == .systemSmall ? 6 : 8) {
-                    ForEach(Array(visibleSuggestions.enumerated()), id: \.offset) { _, suggestion in
-                        row(suggestion)
-                    }
-                    if family == .systemSmall, suggestions.count > visibleSuggestions.count {
-                        Text("还有 \(suggestions.count - visibleSuggestions.count) 项")
-                            .font(.system(size: 10, weight: .medium))
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                Spacer(minLength: 0)
-                if family == .systemLarge, let updated = updatedText {
-                    Text(updated)
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(.tertiary)
-                }
+                regularLayout
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -112,42 +111,61 @@ struct AdviceWidgetEntryView: View {
         }
     }
 
-    private var header: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Image(systemName: "sparkles")
-                    .font(.system(size: titleSize - 2, weight: .semibold))
-                    .foregroundStyle(overviewBlue)
-                Text("建议")
-                    .font(.system(size: titleSize, weight: .bold))
-                    .foregroundStyle(.primary)
+    /// 小号只有一个建议：标题下方留白，让这一条建议在剩余空间里纵向居中。
+    private var smallLayout: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            header
+            if suggestions.isEmpty {
+                emptyState
+            } else {
                 Spacer(minLength: 4)
-                if !suggestions.isEmpty {
-                    Text("共 \(suggestions.count) 项")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(overviewBlue)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Capsule().fill(overviewBlue.opacity(0.14)))
+                ForEach(Array(visibleSuggestions.enumerated()), id: \.offset) { _, suggestion in
+                    row(suggestion)
+                }
+                Spacer(minLength: 0)
+            }
+        }
+    }
+
+    private var regularLayout: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            header
+            if suggestions.isEmpty {
+                emptyState
+            } else {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(Array(visibleSuggestions.enumerated()), id: \.offset) { _, suggestion in
+                        row(suggestion)
+                    }
+                }
+                if family == .systemLarge, !entry.nextUp.isEmpty {
+                    nextUpSection
+                }
+                Spacer(minLength: 0)
+                if family == .systemLarge, let updated = updatedText {
+                    Text(updated)
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(.tertiary)
                 }
             }
-            Text("日程看板 · 概述")
-                .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(.secondary)
+        }
+    }
+
+    private var header: some View {
+        HStack(alignment: .center, spacing: 6) {
+            Image(systemName: "sparkles")
+                .font(.system(size: titleSize - 2, weight: .semibold))
+                .foregroundStyle(overviewBlue)
+            Text("建议")
+                .font(.system(size: titleSize, weight: .bold))
+                .foregroundStyle(.primary)
+            Spacer(minLength: 0)
         }
     }
 
     private func row(_ suggestion: AIAdviceSuggestion) -> some View {
-        HStack(alignment: .top, spacing: 8) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(overviewBlue.opacity(0.16))
-                Image(systemName: suggestion.symbol)
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(overviewBlue)
-            }
-            .frame(width: 24, height: 24)
-
+        HStack(alignment: .center, spacing: 8) {
+            iconBox(symbol: suggestion.symbol, size: iconSize)
             Text(suggestion.text)
                 .font(.system(size: bodySize, weight: .medium))
                 .foregroundStyle(.primary)
@@ -158,12 +176,64 @@ struct AdviceWidgetEntryView: View {
         }
     }
 
+    private var nextUpSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .center, spacing: 5) {
+                Image(systemName: "square.grid.2x2.fill")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(overviewBlue)
+                Text("接下来")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.primary)
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(Array(entry.nextUp.prefix(3).enumerated()), id: \.offset) { _, item in
+                    nextUpRow(item)
+                }
+            }
+        }
+    }
+
+    private func nextUpRow(_ item: AIWidgetNextUpItem) -> some View {
+        HStack(alignment: .center, spacing: 8) {
+            iconBox(symbol: item.symbol, size: 22)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(item.title)
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.9)
+                Text(nextUpDetail(item))
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 0)
+        }
+    }
+
+    private func nextUpDetail(_ item: AIWidgetNextUpItem) -> String {
+        let location = item.location.trimmingCharacters(in: .whitespacesAndNewlines)
+        return location.isEmpty ? item.timeText : "\(item.timeText) · \(location)"
+    }
+
+    private func iconBox(symbol: String, size: CGFloat) -> some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(overviewBlue.opacity(0.16))
+            Image(systemName: symbol)
+                .font(.system(size: size * 0.46, weight: .semibold))
+                .foregroundStyle(overviewBlue)
+        }
+        .frame(width: size, height: size)
+    }
+
     private var emptyState: some View {
         VStack(alignment: .leading, spacing: 4) {
             Spacer(minLength: 0)
             Text("暂无 AI 建议")
                 .font(.system(size: bodySize + 1, weight: .semibold))
-            Text("打开自动化指令 › 日程看板 › 概述")
+            Text("打开自动化指令查看")
                 .font(.system(size: 10, weight: .medium))
                 .foregroundStyle(.secondary)
             Spacer(minLength: 0)
@@ -199,7 +269,7 @@ struct AdviceWidgets: Widget {
             AdviceWidgetEntryView(entry: entry)
         }
         .configurationDisplayName("日程建议")
-        .description("显示日程看板 › 概述里的 AI 建议，最多三条。")
+        .description("显示最重要、最紧急的 AI 建议；大号还会列出接下来的日程。")
         .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
     }
 }

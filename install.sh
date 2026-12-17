@@ -19,6 +19,10 @@ case "$ENGINE_DEST" in
   *) echo "拒绝删除不安全的路径：$ENGINE_DEST" >&2; exit 1 ;;
 esac
 
+# 先结束旧的桌面小组件扩展进程，再替换 appex；否则 chronod 可能继续用旧二进制，
+# 更新后出现 bundle version 不匹配或旧界面。
+pkill -f "$UI_DEST/Contents/PlugIns/AdviceWidget.appex/Contents/MacOS/AdviceWidget" 2>/dev/null || true
+
 rm -rf "$UI_DEST" "$ENGINE_DEST"
 ditto "$UI_SRC" "$UI_DEST"
 ditto "$ENGINE_SRC" "$ENGINE_DEST"
