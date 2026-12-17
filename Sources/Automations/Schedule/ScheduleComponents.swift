@@ -526,7 +526,10 @@ struct SuggestionCard: View {
             if hasSuggestions {
                 VStack(alignment: .leading, spacing: 12) {
                     ForEach(Array(suggestions.enumerated()), id: \.offset) { _, suggestion in
-                        HStack(alignment: .top, spacing: 12) {
+                        // 与看板其它右栏卡片共用 SchedulePaneIcon 的 32pt 图标列、
+                        // 23pt 可见高度和 alpha 质心校正；这里按行居中，图标中心
+                        // 和文字块中心对齐，而不是贴到第一行文字顶部。
+                        HStack(alignment: .center, spacing: 12) {
                             SchedulePaneIcon(symbol: suggestion.symbol,
                                              tint: ScheduleBoardTheme.overview)
                             Text(suggestion.text)

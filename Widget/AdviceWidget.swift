@@ -78,30 +78,25 @@ struct AdviceWidgetEntryView: View {
 
     private var bodySize: CGFloat {
         switch family {
-        case .systemSmall: return 13
+        case .systemSmall: return 12
         case .systemLarge: return 13
         default: return 12.5
         }
     }
 
     private var lineLimit: Int {
-        switch family {
-        case .systemSmall: return 2
-        case .systemLarge: return 2
-        default: return 1
-        }
-    }
-
-    private var iconSize: CGFloat {
-        family == .systemSmall ? 26 : 24
+        family == .systemLarge ? 2 : 1
     }
 
     var body: some View {
         Group {
-            if family == .systemSmall {
+            switch family {
+            case .systemSmall:
                 smallLayout
-            } else {
-                regularLayout
+            case .systemLarge:
+                largeLayout
+            default:
+                mediumLayout
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -111,52 +106,100 @@ struct AdviceWidgetEntryView: View {
         }
     }
 
-    /// 小号只有一个建议：标题下方留白，让这一条建议在剩余空间里纵向居中。
+    /// 小号：唯一的建议图标放大放在左上角，建议文字放在图标下方并允许完整换行。
     private var smallLayout: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            header
-            if suggestions.isEmpty {
-                emptyState
-            } else {
-                Spacer(minLength: 4)
-                ForEach(Array(visibleSuggestions.enumerated()), id: \.offset) { _, suggestion in
-                    row(suggestion)
+        VStack(alignment: .leading, spacing: 0) {
+            if let first = visibleSuggestions.first {
+                HStack(alignment: .center, spacing: 8) {
+                    iconBox(symbol: first.symbol, size: 44)
+                    Text("建议")
+                        .font(.system(size: titleSize, weight: .bold))
+                        .foregroundStyle(.primary)
+                    Spacer(minLength: 0)
                 }
+                Spacer(minLength: 8)
+                Text(first.text)
+                    .font(.system(size: bodySize, weight: .medium))
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .multilineTextAlignment(.leading)
                 Spacer(minLength: 0)
+            } else {
+                header
+                emptyState
             }
         }
     }
 
-    private var regularLayout: some View {
-        VStack(alignment: .leading, spacing: 8) {
+    /// 中号：三条建议在固定高度内均匀铺开，最后一条贴近内容区底部。
+    private var mediumLayout: some View {
+        VStack(alignment: .leading, spacing: 0) {
             header
             if suggestions.isEmpty {
                 emptyState
             } else {
-                VStack(alignment: .leading, spacing: 8) {
-                    ForEach(Array(visibleSuggestions.enumerated()), id: \.offset) { _, suggestion in
-                        row(suggestion)
+                Spacer(minLength: 8)
+                ForEach(Array(visibleSuggestions.enumerated()), id: \.offset) { index, suggestion in
+                    row(suggestion)
+                    if index < visibleSuggestions.count - 1 {
+                        Spacer(minLength: 8)
                     }
                 }
-                if family == .systemLarge, !entry.nextUp.isEmpty {
-                    nextUpSection
+            }
+        }
+    }
+
+    /// 大号：建议和「接下来」都按同样的标题/图标样式排版，多余高度均匀分给各行间隙。
+    private var largeLayout: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            header
+            if suggestions.isEmpty {
+                emptyState
+            } else {
+                Spacer(minLength: 8)
+                ForEach(Array(visibleSuggestions.enumerated()), id: \.offset) { index, suggestion in
+                    row(suggestion)
+                    if index < visibleSuggestions.count - 1 {
+                        Spacer(minLength: 8)
+                    }
                 }
-                Spacer(minLength: 0)
-                if family == .systemLarge, let updated = updatedText {
+                if !entry.nextUp.isEmpty {
+                    Spacer(minLength: 12)
+                    nextUpHeader
+                    Spacer(minLength: 8)
+                    ForEach(Array(entry.nextUp.prefix(3).enumerated()), id: \.offset) { index, item in
+                        nextUpRow(item)
+                        if index < min(entry.nextUp.count, 3) - 1 {
+                            Spacer(minLength: 8)
+                        }
+                    }
+                }
+                if let updated = updatedText {
+                    Spacer(minLength: 8)
                     Text(updated)
                         .font(.system(size: 10, weight: .medium))
                         .foregroundStyle(.tertiary)
+                } else {
+                    Spacer(minLength: 0)
                 }
             }
         }
     }
 
     private var header: some View {
+        sectionHeader(icon: "sparkles", title: "建议")
+    }
+
+    private var nextUpHeader: some View {
+        sectionHeader(icon: "square.grid.2x2.fill", title: "接下来")
+    }
+
+    private func sectionHeader(icon: String, title: String) -> some View {
         HStack(alignment: .center, spacing: 6) {
-            Image(systemName: "sparkles")
+            Image(systemName: icon)
                 .font(.system(size: titleSize - 2, weight: .semibold))
                 .foregroundStyle(overviewBlue)
-            Text("建议")
+            Text(title)
                 .font(.system(size: titleSize, weight: .bold))
                 .foregroundStyle(.primary)
             Spacer(minLength: 0)
@@ -165,7 +208,7 @@ struct AdviceWidgetEntryView: View {
 
     private func row(_ suggestion: AIAdviceSuggestion) -> some View {
         HStack(alignment: .center, spacing: 8) {
-            iconBox(symbol: suggestion.symbol, size: iconSize)
+            iconBox(symbol: suggestion.symbol, size: 24)
             Text(suggestion.text)
                 .font(.system(size: bodySize, weight: .medium))
                 .foregroundStyle(.primary)
@@ -176,30 +219,12 @@ struct AdviceWidgetEntryView: View {
         }
     }
 
-    private var nextUpSection: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .center, spacing: 5) {
-                Image(systemName: "square.grid.2x2.fill")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(overviewBlue)
-                Text("接下来")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.primary)
-            }
-            VStack(alignment: .leading, spacing: 6) {
-                ForEach(Array(entry.nextUp.prefix(3).enumerated()), id: \.offset) { _, item in
-                    nextUpRow(item)
-                }
-            }
-        }
-    }
-
     private func nextUpRow(_ item: AIWidgetNextUpItem) -> some View {
         HStack(alignment: .center, spacing: 8) {
-            iconBox(symbol: item.symbol, size: 22)
+            iconBox(symbol: item.symbol, size: 24)
             VStack(alignment: .leading, spacing: 1) {
                 Text(item.title)
-                    .font(.system(size: 12.5, weight: .medium))
+                    .font(.system(size: bodySize, weight: .medium))
                     .foregroundStyle(.primary)
                     .lineLimit(1)
                     .minimumScaleFactor(0.9)
@@ -219,7 +244,7 @@ struct AdviceWidgetEntryView: View {
 
     private func iconBox(symbol: String, size: CGFloat) -> some View {
         ZStack {
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
+            RoundedRectangle(cornerRadius: size * 0.29, style: .continuous)
                 .fill(overviewBlue.opacity(0.16))
             Image(systemName: symbol)
                 .font(.system(size: size * 0.46, weight: .semibold))
