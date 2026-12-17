@@ -8,7 +8,15 @@ import SwiftUI
 import WidgetKit
 
 private let adviceDeepLink = URL(string: "automationcommands://schedule/overview")
-private let overviewBlue = Color(red: 0x28 / 255.0, green: 0x88 / 255.0, blue: 1.0)
+
+// 背景参数取自 macOS 原生「快捷指令」小组件的蓝色 chiclet 纵向渐变：
+// 截图在 Display P3 下采样为顶部 (80,114,212) -> 底部 (60,93,190)，
+// 换算到 sRGB 后作为 SwiftUI 的顶部/底部颜色。
+private let shortcutBlueTop = Color(red: 80 / 255.0, green: 114 / 255.0, blue: 212 / 255.0)
+private let shortcutBlueBottom = Color(red: 60 / 255.0, green: 93 / 255.0, blue: 190 / 255.0)
+private let widgetPrimary = Color.white
+private let widgetSecondary = Color.white.opacity(0.78)
+private let widgetTertiary = Color.white.opacity(0.55)
 
 struct AdviceWidgetEntry: TimelineEntry {
     let date: Date
@@ -129,13 +137,13 @@ struct AdviceWidgetEntryView: View {
                     iconBox(symbol: first.symbol, size: 44)
                     Text("建议")
                         .font(.system(size: titleSize, weight: .bold))
-                        .foregroundStyle(.primary)
+                        .foregroundStyle(widgetPrimary)
                     Spacer(minLength: 0)
                 }
                 Spacer(minLength: 8)
                 Text(first.text)
                     .font(.system(size: bodySize, weight: .medium))
-                    .foregroundStyle(.primary)
+                    .foregroundStyle(widgetPrimary)
                     .fixedSize(horizontal: false, vertical: true)
                     .multilineTextAlignment(.leading)
                 Spacer(minLength: 0)
@@ -193,7 +201,7 @@ struct AdviceWidgetEntryView: View {
                     Spacer(minLength: 8)
                     Text(updated)
                         .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(widgetTertiary)
                 } else {
                     Spacer(minLength: 0)
                 }
@@ -213,10 +221,10 @@ struct AdviceWidgetEntryView: View {
         HStack(alignment: .center, spacing: 6) {
             Image(systemName: icon)
                 .font(.system(size: titleSize - 2, weight: .semibold))
-                .foregroundStyle(overviewBlue)
+                .foregroundStyle(widgetPrimary)
             Text(title)
                 .font(.system(size: titleSize, weight: .bold))
-                .foregroundStyle(.primary)
+                .foregroundStyle(widgetPrimary)
             Spacer(minLength: 0)
         }
     }
@@ -226,7 +234,7 @@ struct AdviceWidgetEntryView: View {
             iconBox(symbol: suggestion.symbol, size: 24)
             Text(suggestion.text)
                 .font(.system(size: bodySize, weight: .medium))
-                .foregroundStyle(.primary)
+                .foregroundStyle(widgetPrimary)
                 .lineLimit(lineLimit)
                 .minimumScaleFactor(0.9)
                 .fixedSize(horizontal: false, vertical: true)
@@ -240,13 +248,13 @@ struct AdviceWidgetEntryView: View {
             VStack(spacing: 0) {
                 Text(countdown.value)
                     .font(.system(size: 16, weight: .semibold, design: .rounded))
-                    .foregroundStyle(overviewBlue)
+                    .foregroundStyle(widgetPrimary)
                     .monospacedDigit()
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
                 Text(countdown.unit)
                     .font(.system(size: 9, weight: .medium))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(widgetSecondary)
                     .lineLimit(1)
             }
             .frame(width: 48)
@@ -254,7 +262,7 @@ struct AdviceWidgetEntryView: View {
                 HStack(spacing: 4) {
                     Text(item.title)
                         .font(.system(size: bodySize, weight: .medium))
-                        .foregroundStyle(.primary)
+                        .foregroundStyle(widgetPrimary)
                         .lineLimit(1)
                         .minimumScaleFactor(0.9)
                     if item.isCompleted {
@@ -265,7 +273,7 @@ struct AdviceWidgetEntryView: View {
                 }
                 Text(item.timeText)
                     .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(widgetSecondary)
                     .lineLimit(1)
             }
             Spacer(minLength: 0)
@@ -297,10 +305,10 @@ struct AdviceWidgetEntryView: View {
     private func iconBox(symbol: String, size: CGFloat) -> some View {
         ZStack {
             RoundedRectangle(cornerRadius: size * 0.29, style: .continuous)
-                .fill(overviewBlue.opacity(0.16))
+                .fill(widgetPrimary.opacity(0.18))
             Image(systemName: symbol)
                 .font(.system(size: size * 0.46, weight: .semibold))
-                .foregroundStyle(overviewBlue)
+                .foregroundStyle(widgetPrimary)
         }
         .frame(width: size, height: size)
     }
@@ -310,9 +318,10 @@ struct AdviceWidgetEntryView: View {
             Spacer(minLength: 0)
             Text("暂无 AI 建议")
                 .font(.system(size: bodySize + 1, weight: .semibold))
+                .foregroundStyle(widgetPrimary)
             Text("打开自动化指令查看")
                 .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(widgetSecondary)
             Spacer(minLength: 0)
         }
     }
@@ -330,13 +339,9 @@ struct AdviceWidgetEntryView: View {
     }
 
     private var widgetBackground: some View {
-        ZStack {
-            Color(nsColor: .windowBackgroundColor)
-            // 纵向渐变：顶部最浅，越往下蓝色越深。
-            LinearGradient(colors: [overviewBlue.opacity(0.02), overviewBlue.opacity(0.20)],
-                           startPoint: .top,
-                           endPoint: .bottom)
-        }
+        LinearGradient(colors: [shortcutBlueTop, shortcutBlueBottom],
+                       startPoint: .top,
+                       endPoint: .bottom)
     }
 }
 
