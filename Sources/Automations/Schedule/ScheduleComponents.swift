@@ -147,7 +147,7 @@ struct PendingScheduleInlineRow: View {
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
             SchedulePaneIcon(symbol: "exclamationmark.circle.fill", tint: ScheduleBoardTheme.pending)
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: SchedulePaneMetrics.titleToContentSpacing) {
                 HStack(alignment: .top, spacing: 8) {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(item.title).font(.glassCardTitle).lineLimit(2)
@@ -201,7 +201,7 @@ struct PendingScheduleInlineRow: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(14)
+        .padding(SchedulePaneMetrics.cardPadding)
         .frame(maxWidth: .infinity, alignment: .leading)
         .plainCard()
     }
@@ -214,7 +214,7 @@ struct VoluntaryScheduleInlineRow: View {
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
             SchedulePaneIcon(symbol: "person.crop.circle.badge.checkmark", tint: ScheduleBoardTheme.voluntary)
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: SchedulePaneMetrics.titleToContentSpacing) {
                 HStack(alignment: .top, spacing: 8) {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(item.title).font(.glassCardTitle).lineLimit(2)
@@ -265,7 +265,7 @@ struct VoluntaryScheduleInlineRow: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(14)
+        .padding(SchedulePaneMetrics.cardPadding)
         .frame(maxWidth: .infinity, alignment: .leading)
         .plainCard()
     }
@@ -425,6 +425,15 @@ struct CountdownCardRow: Identifiable {
     var onRemove: (() -> Void)? = nil
 }
 
+/// 右栏所有卡片共用的纵向节奏，基准是「概述 › 接下来」卡：
+/// 标题 HStack 到正文第一行 10pt，正文最后一行到卡片底边 14pt。
+/// 卡片内部不再给首行 / 末行加额外垂直 padding。
+enum SchedulePaneMetrics {
+    static let cardPadding: CGFloat = 14
+    /// 标题与正文之间（与正文各行之间）的距离。
+    static let titleToContentSpacing: CGFloat = 10
+}
+
 /// Same visual contract as every right-pane card: 22pt continuous corners,
 /// 14pt padding, a 32pt icon column and one countdown block per row.
 struct CountdownCard: View {
@@ -437,7 +446,7 @@ struct CountdownCard: View {
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
             SchedulePaneIcon(symbol: headerIcon, tint: tint)
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: SchedulePaneMetrics.titleToContentSpacing) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text(title)
                         .font(.glassCardTitle)
@@ -504,7 +513,7 @@ struct CountdownCard: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(14)
+        .padding(SchedulePaneMetrics.cardPadding)
         .frame(maxWidth: .infinity, alignment: .leading)
         .plainCard()
     }
@@ -586,7 +595,7 @@ struct SuggestionCard: View {
                     .font(.sectionCaption)
                     .foregroundStyle(error?.isEmpty == false && !loading ? Color.red : Color.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .topLeading)
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
             }
         }
     }
@@ -693,7 +702,7 @@ struct ImportantMatterRow: View {
         HStack(alignment: .top, spacing: 12) {
             SchedulePaneIcon(symbol: matter.kind.symbol,
                              tint: ScheduleBoardTheme.matter)
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: SchedulePaneMetrics.titleToContentSpacing) {
                 Text(matter.title)
                     .font(.glassCardTitle)
                     .lineLimit(2)
@@ -735,7 +744,7 @@ struct ImportantMatterRow: View {
                 }
             }
         }
-        .padding(14)
+        .padding(SchedulePaneMetrics.cardPadding)
         .frame(maxWidth: .infinity, alignment: .leading)
         .plainCard()
     }

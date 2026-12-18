@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-import json, os, subprocess, tempfile, time, hashlib
+import json, os, shlex, subprocess, tempfile, time, hashlib
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 BIN = os.path.join(ROOT, 'bin')
@@ -115,6 +115,34 @@ def restore_app(app, state):
 
 def bg_available():
     return os.path.exists(os.path.join(BIN, 'bgclick'))
+
+
+def wecomax_available():
+    """企业微信的辅助功能通道（选中会话 / 拨动滚动条）是否可用。
+
+    企业微信会把自己窗口夹回屏幕内，没法像微信/QQ 那样「停放」到屏幕外；
+    它只能在隐藏状态下靠 AX 驱动（截图仍然走 ScreenCaptureKit）。
+    """
+    return os.path.exists(os.path.join(BIN, 'wecomax'))
+
+
+def wecomax(pid, *args, timeout=15):
+    """Run the WeCom accessibility helper. Coordinates are screen points."""
+    helper = os.path.join(BIN, 'wecomax')
+    if not os.path.exists(helper):
+        return False
+    command = ' '.join(shlex.quote(str(part)) for part in (helper, pid, *args))
+    rc, so, se = sh(command, timeout=timeout)
+    return rc == 0
+
+
+def wecomax_select(pid, x, y):
+    return wecomax(pid, 'select', f'{x:.1f}', f'{y:.1f}')
+
+
+def wecomax_scroll(pid, x, y, direction):
+    """direction: up/down/top/bottom relative to a scroll area at (x, y)."""
+    return wecomax(pid, 'scroll', f'{x:.1f}', f'{y:.1f}', direction)
 
 def _bg(pid, wid, frame, args, timeout=10):
     """Run the background input helper. frame = (x, y, w, h) in top-left points."""

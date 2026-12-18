@@ -54,6 +54,93 @@ class TranscriptChunkTest(unittest.TestCase):
         self.assertEqual(len(raw['pending']), len(received))
 
 
+class ChatImageVisionTest(unittest.TestCase):
+    def _logs_with_image(self):
+        tmp = Path(tempfile.mkdtemp())
+        logs = tmp / 'logs'
+        images = logs / 'qq' / 'chat_01' / 'images'
+        images.mkdir(parents=True)
+        (images / 'screenshot_01.png').write_bytes(b'fake-png-bytes')
+        (logs / 'qq' / 'chat_01' / 'transcript.txt').write_text('普通文字消息', encoding='utf-8')
+        return logs
+
+    def test_screenshots_are_sent_as_image_blocks_to_the_vision_model(self):
+        logs = self._logs_with_image()
+        captured = []
+        old = schedule_agent._post_chat
+        schedule_agent._post_chat = lambda key, payload: (
+            captured.append(payload) or '图片上写着：12月20日 14:00 四教A201 考试')
+        try:
+            text = schedule_agent.recognize_chat_images('test-key', logs)
+        finally:
+            schedule_agent._post_chat = old
+        self.assertIn('12月20日 14:00 四教A201', text)
+        self.assertEqual(len(captured), 1)
+        payload = captured[0]
+        self.assertEqual(payload['model'], schedule_agent.VISION_MODEL)
+        blocks = payload['messages'][0]['content']
+        image_blocks = [b for b in blocks if b.get('type') == 'image_url']
+        self.assertEqual(len(image_blocks), 1)
+        self.assertTrue(image_blocks[0]['image_url']['url'].startswith('data:image/png;base64,'))
+        self.assertTrue(any('screenshot_01.png' in b.get('text', '') for b in blocks))
+
+    def test_no_images_means_no_vision_request(self):
+        tmp = Path(tempfile.mkdtemp())
+        logs = tmp / 'logs'
+        (logs / 'qq' / 'chat_01').mkdir(parents=True)
+        old = schedule_agent._post_chat
+        schedule_agent._post_chat = lambda *a, **k: (_ for _ in ()).throw(
+            AssertionError('no image should not call the vision model'))
+        try:
+            self.assertEqual(schedule_agent.recognize_chat_images('test-key', logs), '')
+        finally:
+            schedule_agent._post_chat = old
+
+    def test_ai_analysis_merges_image_text_into_the_extraction_prompt(self):
+        logs = self._logs_with_image()
+        directory = logs / 'qq' / 'chat_01'
+        chat = directory
+        names = [
+            'APP_SUPPORT', 'REPORT_JSON', 'REPORT_MD', 'read_key',
+            'ask_deepseek_all', 'ask_deepseek', 'calendar_events',
+            'is_suppressed', 'now_local', 'infer_relative_pending',
+            'extra_explicit_deadlines', 'apply_when_in_class',
+            'promote_pending_exams', 'recognize_chat_images',
+        ]
+        old = {name: getattr(schedule_agent, name) for name in names}
+        old_config = schedule_config.CONFIG
+        sent = []
+        schedule_agent.APP_SUPPORT = tmp_support = Path(tempfile.mkdtemp())
+        schedule_agent.REPORT_JSON = tmp_support / 'report.json'
+        schedule_agent.REPORT_MD = tmp_support / 'report.md'
+        schedule_agent.read_key = lambda: 'test-key'
+        schedule_agent.recognize_chat_images = lambda key, logs: '图片上写着：12月20日 14:00 考试'
+        schedule_agent.ask_deepseek_all = lambda key, text, course_text='': (
+            sent.append(text) or {'events': [], 'pending': []})
+        schedule_agent.ask_deepseek = lambda *a, **k: {'events': [], 'pending': []}
+        schedule_agent.calendar_events = lambda a, b: []
+        schedule_agent.is_suppressed = lambda *a, **k: False
+        schedule_agent.now_local = lambda: dt.datetime(2026, 12, 6, 12, 0)
+        schedule_agent.infer_relative_pending = lambda *a, **k: ([], [])
+        schedule_agent.extra_explicit_deadlines = lambda *a, **k: []
+        schedule_agent.apply_when_in_class = lambda e, p, a, n: (e, p, [])
+        schedule_agent.promote_pending_exams = lambda *a, **k: ([], [])
+        schedule_config.CONFIG = tmp_support / 'schedule_category_settings.json'
+        schedule_config.reload()
+        argv = sys.argv
+        sys.argv = ['schedule_agent.py', '--logs', str(logs), '--no-write', '--ai-analysis']
+        try:
+            schedule_agent.main()
+        finally:
+            sys.argv = argv
+            for name, value in old.items():
+                setattr(schedule_agent, name, value)
+            schedule_config.CONFIG = old_config
+            schedule_config.reload()
+        self.assertIn('图片消息（AI 识图）', sent[0])
+        self.assertIn('12月20日 14:00', sent[0])
+
+
 class ExportAIAnalysisTest(unittest.TestCase):
     def setUp(self):
         self.old_ai_analysis = export_chats.AI_ANALYSIS

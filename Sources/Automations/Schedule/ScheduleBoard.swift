@@ -419,7 +419,7 @@ struct ScheduleDetailCard<Accessory: View, Content: View>: View {
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
             SchedulePaneIcon(symbol: icon, tint: tint)
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: SchedulePaneMetrics.titleToContentSpacing) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text(title)
                         .font(.glassCardTitle)
@@ -431,7 +431,7 @@ struct ScheduleDetailCard<Accessory: View, Content: View>: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(14)
+        .padding(SchedulePaneMetrics.cardPadding)
         .frame(maxWidth: .infinity, alignment: .leading)
         .plainCard()
     }
@@ -461,6 +461,8 @@ struct CompletionMarksCard: View {
             VStack(alignment: .leading, spacing: 0) {
                 ForEach(Array(entries.enumerated()), id: \.element.scheduleKey) { index, item in
                     DDLSelectionRow(item: item, isOn: completionBinding(for: item))
+                        .padding(.top, index == 0 ? 0 : 9)
+                        .padding(.bottom, index == entries.count - 1 ? 0 : 9)
                     if index < entries.count - 1 {
                         Divider()
                     }
@@ -494,6 +496,8 @@ struct OverdueHandlingCard: View {
             VStack(alignment: .leading, spacing: 0) {
                 ForEach(Array(entries.enumerated()), id: \.element.scheduleKey) { index, item in
                     DDLSelectionRow(item: item, isOn: selectionBinding(for: item))
+                        .padding(.top, index == 0 ? 0 : 9)
+                        .padding(.bottom, index == entries.count - 1 ? 0 : 9)
                     if index < entries.count - 1 {
                         Divider()
                     }
@@ -526,7 +530,6 @@ private struct DDLSelectionRow: View {
             Spacer(minLength: 8)
             SchedulePaneBadge(text: item.calendar ?? String(localized: "日程"))
         }
-        .padding(.vertical, 9)
     }
 }
 

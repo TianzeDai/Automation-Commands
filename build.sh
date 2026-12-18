@@ -16,6 +16,7 @@ BGCLICK_SRC="$ROOT/Tools/BackgroundClick.swift"
 APPVIS_SRC="$ROOT/Tools/AppVisibility.swift"
 WINMOVE_SRC="$ROOT/Tools/WindowMove.swift"
 WINCAP_SRC="$ROOT/Tools/WindowCapture.swift"
+WECOMAX_SRC="$ROOT/Tools/WeComAccessibility.swift"
 WIDGET_SRC="$ROOT/Widget/AdviceWidget.swift"
 WIDGET_SUPPORT_SRC="$ROOT/Sources/Core/AIAdviceWidgetSupport.swift"
 WIDGET_ENTITLEMENTS="$ROOT/Packaging/AdviceWidget.entitlements"
@@ -29,7 +30,7 @@ SIRI_METADATA_TOOL="$TOOLCHAIN_DIR/usr/bin/appintentsmetadataprocessor"
 for f in "$ENGINE_SRC" "$BRIDGE" "$YJS" "$MJS" \
          "$ROOT/Scripts/Engine/embed_controllers.py" \
          "$ROOT/Scripts/Engine/discussion_agent.py" \
-         "$ROOT/Scripts/Shared/ai_usage.py" "$BGCLICK_SRC" "$APPVIS_SRC" "$WINMOVE_SRC" "$WINCAP_SRC" \
+         "$ROOT/Scripts/Shared/ai_usage.py" "$BGCLICK_SRC" "$APPVIS_SRC" "$WINMOVE_SRC" "$WINCAP_SRC" "$WECOMAX_SRC" \
          "$WIDGET_SRC" "$WIDGET_SUPPORT_SRC" "$WIDGET_ENTITLEMENTS" \
          "$TOOLCHAIN_DIR/usr/share/swift/SwiftConstantValues/AppIntents.json" \
          "$SIRI_METADATA_TOOL"; do
@@ -79,7 +80,7 @@ epb CFBundleIconFile string AppIcon
 /usr/libexec/PlistBuddy -c "Delete :CFBundleIconName" "$EPLIST" >/dev/null 2>&1 || true
 /usr/libexec/PlistBuddy -c "Add :LSUIElement bool true" "$EPLIST" 2>/dev/null \
   || /usr/libexec/PlistBuddy -c "Set :LSUIElement true" "$EPLIST"
-epb CFBundleShortVersionString string 2.3.8
+epb CFBundleShortVersionString string 2.3.10
 xattr -cr "$ENGINE_APP"
 codesign --force --deep --sign - "$ENGINE_APP" >/dev/null 2>&1 || true
 
@@ -121,6 +122,7 @@ swiftc -O "$BGCLICK_SRC" -o "$ROOT/Scripts/Shared/bin/bgclick"
 swiftc -O "$APPVIS_SRC" -o "$ROOT/Scripts/Shared/bin/apphide"
 swiftc -O "$WINMOVE_SRC" -o "$ROOT/Scripts/Shared/bin/winmove"
 swiftc -O "$WINCAP_SRC" -o "$ROOT/Scripts/Shared/bin/wincapture"
+swiftc -O "$WECOMAX_SRC" -o "$ROOT/Scripts/Shared/bin/wecomax"
 cp -R "$ROOT/Scripts/Shared/bin" "$UI_APP/Contents/Resources/bin"
 cp -R "$ROOT/Scripts/Shared/applescript" "$UI_APP/Contents/Resources/applescript"
 cp -R "$ROOT/Scripts/Controllers" "$UI_APP/Contents/Resources/controllers"
@@ -180,8 +182,8 @@ ipb CFBundleDisplayName string 自动化指令
 ipb CFBundleExecutable string 自动化指令
 ipb CFBundleIconFile string AppIcon
 ipb CFBundleIconName string AppIcon
-ipb CFBundleShortVersionString string 2.3.8
-ipb CFBundleVersion string 2612.19
+ipb CFBundleShortVersionString string 2.3.10
+ipb CFBundleVersion string 2612.21
 ipb CFBundleDevelopmentRegion string zh-Hans
 ipb LSMinimumSystemVersion string 27.2
 ipb NSHighResolutionCapable bool true
@@ -233,8 +235,8 @@ wpb CFBundleIdentifier string com.automationcommands.app.advice
 wpb CFBundleName string 自动化指令建议
 wpb CFBundleDisplayName string 自动化指令建议
 wpb CFBundleExecutable string AdviceWidget
-wpb CFBundleShortVersionString string 2.3.8
-wpb CFBundleVersion string 2612.19
+wpb CFBundleShortVersionString string 2.3.10
+wpb CFBundleVersion string 2612.21
 wpb CFBundleDevelopmentRegion string zh-Hans
 wpb LSMinimumSystemVersion string 27.2
 /usr/libexec/PlistBuddy -c "Add :CFBundleSupportedPlatforms array" "$WPLIST"

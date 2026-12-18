@@ -70,7 +70,7 @@ final class FrontGuard {
     func resumeAndReturnToKeeper() {
         guard active else { return }
         suspendUntil = nil
-        if let target = preferredTarget() {
+        if let target = preferredTarget(), !isAutomationApp(target) {
             _ = activate(target)
         }
         log("manual login finished, returning to keeper")
@@ -170,8 +170,16 @@ final class FrontGuard {
         attempts += 1
         restoreTimes.append(now)
         restoreCount += 1
-        let launched = activate(target)
-        log("restore->\(target.localizedName ?? "\(target.processIdentifier)") reason=\(reason) via=\(launched ? "helper" : "none")")
+        if isAutomationApp(target) {
+            // 自动化指令自己是归还目标时，绝不能 activate：激活会把主窗口
+            // 抬到最前，无人值守时看起来就是「自动化指令的窗口闪一下」。
+            // 把抢前台的聊天 App 再藏回去，让 macOS 自然地把焦点还给原来的 App。
+            front?.hide()
+            log("hide chat->\(front?.localizedName ?? "-") reason=\(reason)")
+        } else {
+            let launched = activate(target)
+            log("restore->\(target.localizedName ?? "\(target.processIdentifier)") reason=\(reason) via=\(launched ? "helper" : "none")")
+        }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
             guard let self else { return }
             self.restoring = false
@@ -202,6 +210,12 @@ final class FrontGuard {
             if bounds.contains(point) { return true }
         }
         return false
+    }
+
+    /// 自动化指令自己（这个进程 / 这个 bundle）不能作为「激活归还」的目标。
+    private func isAutomationApp(_ app: NSRunningApplication) -> Bool {
+        app.processIdentifier == ProcessInfo.processInfo.processIdentifier
+            || app.bundleIdentifier == Bundle.main.bundleIdentifier
     }
 
     private func preferredTarget() -> NSRunningApplication? {

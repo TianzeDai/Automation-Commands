@@ -9,7 +9,7 @@ Safety rules:
 - final/结业 exams are calendar-only events: they are never auto-answered or changed by the web automation;
 - existing events are updated only when the fingerprint or old DDL format matches.
 """
-import argparse, datetime as dt, hashlib, json, re, subprocess, sys, urllib.error, urllib.request
+import argparse, base64, datetime as dt, hashlib, json, re, subprocess, sys, urllib.error, urllib.request
 from pathlib import Path
 
 from schedule_prompt import extraction_prompt, course_context, parse_json_loose
@@ -127,6 +127,87 @@ def ask_deepseek(key, text, course_text=''):
             '\n\n上一次输出不是合法 JSON。请重新只输出一个 JSON 对象，不要 Markdown，不要解释。')
         raw = _post_chat(key, payload)
         return parse_json_loose(raw)
+
+
+# 聊天截图（含图片消息、海报、转发截图）在「AI分析」开启时交给视觉模型。
+# DeepSeek 的图片输入使用 deepseek-flash 模型（deepseek-chat 是它的文本别名）。
+VISION_MODEL = "deepseek-flash"
+VISION_BATCH_IMAGES = 8
+VISION_BATCH_BYTES = 24 * 1024 * 1024
+_IMAGE_MIME = {'.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
+               '.webp': 'image/webp', '.gif': 'image/gif'}
+
+
+def chat_screenshot_paths(logs):
+    """All archived screenshots that belong to this export (stable order)."""
+    result = []
+    for p in sorted(logs.glob("*/chat_*/images/*")):
+        if p.is_file() and p.suffix.lower() in _IMAGE_MIME:
+            result.append(p)
+    return result
+
+
+def _image_block(path):
+    mime = _IMAGE_MIME.get(path.suffix.lower(), 'image/png')
+    encoded = base64.b64encode(path.read_bytes()).decode('ascii')
+    return {"type": "image_url",
+            "image_url": {"url": f"data:{mime};base64,{encoded}", "detail": "high"}}
+
+
+def _vision_prompt(count):
+    return (
+        "你是聊天日程提取流程的“聊天图片”识别助手。下面附上 %d 张聊天窗口截图。\n"
+        "请逐张查看并转写【图片消息】里的文字与关键内容：海报、通知长图、截图、表格、文件预览、"
+        "二维码旁的说明等；同时保留图片周围看得见的发送者、时间和会话上下文。\n"
+        "只写你实际看到的内容，看不清就注明，不要猜测补全，也不要直接输出日程 JSON。"
+        "每张截图用“### 截图 N（来源路径）”开头，保留原有日期、时间、地点、数字和链接。\n"
+        "这些转写结果会和聊天 OCR 文本一起交给后续的日程提取步骤。" % count
+    )
+
+
+def recognize_chat_images(key, logs):
+    """Read archived chat screenshots with the vision model and return text.
+
+    Empty string when the export has no screenshots. Failures are handled by
+    the caller so a vision error never blocks the text-only extraction path.
+    """
+    paths = chat_screenshot_paths(logs)
+    if not paths:
+        return ""
+    parts = []
+    batch = []
+    batch_bytes = 0
+
+    def flush():
+        nonlocal batch, batch_bytes
+        if not batch:
+            return
+        content = [{"type": "text", "text": _vision_prompt(len(batch))}]
+        for path in batch:
+            content.append({"type": "text",
+                            "text": "\n[截图来源：%s]" % path.relative_to(logs)})
+            content.append(_image_block(path))
+        payload = {"model": VISION_MODEL,
+                   "messages": [{"role": "user", "content": content}],
+                   "max_tokens": 4000, "temperature": 0.0}
+        raw = _post_chat(key, payload)
+        parts.append("\n===== 截图 %s =====\n%s" % (
+            "、".join(str(p.relative_to(logs)) for p in batch), raw))
+        batch, batch_bytes = [], 0
+
+    for path in paths:
+        try:
+            size = path.stat().st_size
+        except OSError:
+            continue
+        # Keep each request well below the 48 MiB body limit and 600 images.
+        if batch and (len(batch) >= VISION_BATCH_IMAGES or
+                      batch_bytes + size > VISION_BATCH_BYTES):
+            flush()
+        batch.append(path)
+        batch_bytes += size
+    flush()
+    return "\n".join(parts)
 
 
 def split_transcript(text, limit=AI_ANALYSIS_CHUNK_CHARS):
@@ -1546,6 +1627,18 @@ def main():
     course_text=course_context(anchors, now)
     if args.ai_analysis:
         # 「AI分析」：所有聊天记录都交给 AI；本机不再用规则补漏或推断日程。
+        # 聊天截图里的图片文字也先交给视觉模型识别，再和 OCR 文本一起分析。
+        try:
+            image_text = recognize_chat_images(key, logs)
+        except Exception as exc:
+            print("图片识别失败，继续文本分析：%s" % exc, file=sys.stderr)
+            image_text = ""
+        if image_text:
+            text += "\n\n===== 图片消息（AI 识图） =====\n" + image_text
+            try:
+                (logs / "ai_image_text.txt").write_text(image_text, encoding="utf-8")
+            except OSError:
+                pass
         raw=ask_deepseek_all(key,text,course_text)
         events,pending=normalize_candidates(raw,now,text)
         inferred_relative = []

@@ -4163,6 +4163,10 @@ final class AppModel: ObservableObject {
         guard let current = NSWorkspace.shared.frontmostApplication,
               let bundleID = current.bundleIdentifier,
               chatBundleIDs.contains(bundleID) else { return }
+        // 若本次运行前用户就停在「自动化指令」里，不能 activate 自己：
+        // 那会把主窗口抬到最前（activateAllWindows），看起来就是窗口闪一下。
+        // 聊天 App 已被隐藏 / 停放，焦点留在原处即可。
+        guard resume.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
             resume.activate(options: [.activateAllWindows])
         }

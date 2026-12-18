@@ -47,6 +47,9 @@ class UnattendedTest(unittest.TestCase):
             'restore_app': export_chats.uia.restore_app,
             'parked_windows': dict(export_chats.PARKED_WINDOWS),
             'state_dir': export_chats.STATE_DIR,
+            'wecomax_available': export_chats.uia.wecomax_available,
+            'wecomax_select': export_chats.uia.wecomax_select,
+            'wecomax_scroll': export_chats.uia.wecomax_scroll,
         }
         export_chats.uia.app_state = lambda app: 'visible'
         # Never touch the real chat apps from the test suite.
@@ -91,6 +94,9 @@ class UnattendedTest(unittest.TestCase):
         export_chats.PARKED_WINDOWS.clear()
         export_chats.PARKED_WINDOWS.update(self._saved['parked_windows'])
         export_chats.STATE_DIR = self._saved['state_dir']
+        export_chats.uia.wecomax_available = self._saved['wecomax_available']
+        export_chats.uia.wecomax_select = self._saved['wecomax_select']
+        export_chats.uia.wecomax_scroll = self._saved['wecomax_scroll']
 
     def test_background_window_accepts_offscreen_window(self):
         export_chats.uia.winlist = lambda: {'windows': [
@@ -349,6 +355,100 @@ class UnattendedTest(unittest.TestCase):
             '示例课程 周五', '示例课程 周…昨天16:44'))
         self.assertFalse(export_chats._title_matches_row(
             '示例社团', '示例学院2026级年.'))
+
+    def test_wecom_unattended_only_hides_instead_of_parking(self):
+        """企业微信的窗口夹在屏幕内：无人值守只 hide，不能 park 后再 unhide。"""
+        calls = []
+        export_chats.uia.wecomax_available = lambda: True
+        export_chats.uia.app_state = lambda app: 'visible'
+        export_chats.uia.hide_app = lambda app: calls.append(('hide', app)) or True
+        export_chats.uia.show_app = lambda app: calls.append(('show', app)) or True
+        export_chats.uia.park_app = lambda app: calls.append(('park', app)) or 'state'
+        export_chats.PARKED_WINDOWS.clear()
+        export_chats._park_windows('wecom')
+        self.assertEqual(calls, [('hide', 'wecom')])
+        self.assertNotIn('wecom', export_chats.PARKED_WINDOWS)
+
+    def test_wecom_hidden_extraction_selects_and_scrolls_with_ax(self):
+        """企业微信全程隐藏：用 AX 选中会话、拨滚动条，不显示窗口也不注入鼠标。"""
+        export_chats.uia.wecomax_available = lambda: True
+        state = {'scrolled': False}
+        select_calls = []
+        scroll_calls = []
+
+        def select(pid, x, y):
+            select_calls.append((pid, x, y))
+            return True
+
+        def scroll(pid, x, y, direction):
+            scroll_calls.append(direction)
+            state['scrolled'] = True
+            return True
+
+        export_chats.uia.wecomax_select = select
+        export_chats.uia.wecomax_scroll = scroll
+        export_chats.uia.show_app = lambda app: (_ for _ in ()).throw(
+            AssertionError('must stay hidden'))
+        export_chats.uia.bg_click = lambda *a, **k: (_ for _ in ()).throw(
+            AssertionError('must not inject clicks'))
+
+        def capture(wid, path):
+            Path(path).write_bytes(b'x')
+            return True
+
+        export_chats.uia.capture = capture
+
+        def ocr(path):
+            lines = [
+                {'text': '测试群', 'x': 500, 'y': 30, 'w': 200, 'h': 30},
+                {'text': '测试群', 'x': 100, 'y': 190, 'w': 140, 'h': 30},
+                {'text': '今天 10:00', 'x': 400, 'y': 200, 'w': 100, 'h': 20},
+                {'text': '明天下午三点在四教A201开会，请带好材料和笔记本，准时参加。',
+                 'x': 700, 'y': 400, 'w': 700, 'h': 30},
+            ]
+            if state['scrolled']:
+                lines.append({'text': '12/1 10:00', 'x': 1300, 'y': 450, 'w': 140, 'h': 30})
+            return {'width': 2000, 'height': 1400, 'lines': lines}
+
+        export_chats.uia.ocr = ocr
+        import datetime as _dt
+        now = _dt.datetime.now()
+        outdir = Path(tempfile.mkdtemp())
+        win = {'pid': 4242, 'x': 100, 'y': 100, 'w': 1000, 'h': 700, 'scale': 2.0}
+        result = export_chats._save_chat_active(
+            'wecom', 1,
+            {'name': '测试群', 'time': now - _dt.timedelta(minutes=5), 'y': 200, 'x': 200},
+            9911, win, outdir, now - _dt.timedelta(hours=24), 3, background=True)
+        self.assertEqual(result.get('chat'), '测试群')
+        self.assertEqual(result.get('images'), ['images/screenshot_01.png'])
+        self.assertTrue((outdir / 'wecom' / 'chat_01' / 'images' / 'screenshot_01.png').exists())
+        self.assertIn('聊天截图', (outdir / 'wecom' / 'chat_01' / 'transcript.txt').read_text(encoding='utf-8'))
+        self.assertTrue(select_calls)
+        self.assertEqual(select_calls[0][0], 4242)
+        self.assertEqual(scroll_calls, ['up'])
+        self.assertTrue((outdir / 'wecom' / 'chat_01' / 'transcript.txt').exists())
+
+    def test_wecom_chat_title_ignores_the_large_watermark(self):
+        """企业微信聊天气泡的半透明水印比标题还大，不能把它当成会话名。"""
+        data = {'width': 2220, 'height': 1334, 'lines': [
+            {'text': '通知消息', 'x': 851, 'y': 44, 'w': 155, 'h': 43},
+            {'text': '示例用户@示例组织 9月24日 10:23', 'x': 1293, 'y': 132, 'w': 318, 'h': 72},
+            {'text': '通知消息', 'x': 464, 'y': 154, 'w': 132, 'h': 38},
+        ]}
+        self.assertEqual(export_chats.chat_title(data, 'wecom'), '通知消息')
+
+    def test_wecom_chat_rows_prefer_the_title_over_the_preview_and_sidebar(self):
+        """会话名取时间上方的最上面一行；左侧导航文字不能被当成会话名。"""
+        now = dt.datetime(2026, 12, 18, 22, 0)
+        data = {'width': 2220, 'height': 1334, 'lines': [
+            {'text': '会议', 'x': 93, 'y': 547, 'w': 58, 'h': 35},
+            {'text': '应用提醒', 'x': 464, 'y': 551, 'w': 132, 'h': 35},
+            {'text': '行业资讯：同事…', 'x': 464, 'y': 599, 'w': 200, 'h': 29},
+            {'text': '10:20', 'x': 713, 'y': 599, 'w': 74, 'h': 26},
+        ]}
+        rows = export_chats.chat_rows(data, {'w': 1110, 'h': 667, 'x': 0, 'y': 0},
+                                      now, now - dt.timedelta(hours=24))
+        self.assertEqual([r['name'] for r in rows], ['应用提醒'])
 
     def _stateful_visibility(self, initial):
         calls = []
