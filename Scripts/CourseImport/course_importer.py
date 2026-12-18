@@ -10,6 +10,11 @@ Calendar writes are limited to 课程与考试; existing events are never delete
 import argparse, datetime as dt, http.cookiejar, json, os, re, subprocess, sys, time, urllib.error, urllib.parse, urllib.request
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "Shared"))
+from event_notes import (  # noqa: E402
+    COURSE_URL, EXAM_URL, clean_legacy_notes, is_course_url, is_exam_url,
+)
+
 try:
     from ai_usage import record_usage
 except ImportError:
@@ -322,17 +327,19 @@ def calendar_events(start, end):
     for rec in raw.split("\x1e"):
         f = rec.strip("\n").split("\x1f")
         if len(f) >= 6:
-            out.append({"calendar": f[0], "uid": f[1], "summary": f[2], "start": f[3], "end": f[4], "description": f[5]})
+            out.append({"calendar": f[0], "uid": f[1], "summary": f[2], "start": f[3], "end": f[4],
+                        "description": f[5], "url": f[8] if len(f) > 8 else ""})
     return out
 
 
-def create_event(summary, start, end, location, notes, alarms):
+def create_event(summary, start, end, location, notes, alarms, url=""):
     a = list(alarms) + [""] * (3 - len(alarms))
-    return calendar_helper("cal_add3.applescript", CAL, summary, iso(start), iso(end), location, notes, *a[:3])
+    return calendar_helper("cal_add3.applescript", CAL, summary, iso(start), iso(end), location, notes,
+                           *a[:3], url or "")
 
 
-def update_label(uid, summary, notes):
-    return calendar_helper("cal_update_label.applescript", CAL, uid, summary, notes)
+def update_label(uid, summary, notes, url=""):
+    return calendar_helper("cal_update_label.applescript", CAL, uid, summary, notes, url or "")
 
 
 def delete_event(uid):
@@ -382,9 +389,11 @@ def purge_owned_course_events(events, start, end):
             day = None
         summary = ev.get("summary") or ""
         notes = ev.get("description") or ""
-        owned = ("周次：" in notes and "周上课" in notes
-                 and (re.search(r'（\d{1,2}-\d{1,2}节）', summary)
-                      or re.search(r'（\d{2}:\d{2}-\d{2}:\d{2}）', summary)))
+        # New events carry the ownership marker in the URL; old events used
+        # the teacher/week note signature.  Both are accepted during migration.
+        owned = (is_course_url(ev.get("url") or "") or ("周次：" in notes and "周上课" in notes))
+        owned = owned and (re.search(r'（\d{1,2}-\d{1,2}节）', summary)
+                           or re.search(r'（\d{2}:\d{2}-\d{2}:\d{2}）', summary))
         if owned and day and start <= day <= end:
             try:
                 delete_event(ev["uid"])
@@ -505,8 +514,9 @@ def add_courses(courses, now, week_start, scope="threeWeeks", period_map=None):
                 key = (normalized(summary), start.replace(second=0, microsecond=0))
                 if key in existing_keys:
                     skipped += 1; continue
-                notes = f"教师：{teacher or '未注明'}。周次：{'、'.join(f'{a}-{b}周{c}' for a,b,c in weeks)}。第{week_no}周上课。{time_note}"
-                create_event(summary, start, end, location or "", notes, [iso(start - dt.timedelta(minutes=20))])
+                notes = ""
+                create_event(summary, start, end, location or "", notes,
+                             [iso(start - dt.timedelta(minutes=20))], COURSE_URL)
                 existing_keys.add(key); added += 1
     return added, skipped, target_start, target_end, current_week
 
@@ -606,17 +616,22 @@ def add_exams(exams, now, notify_end, source="教务系统考试查询"):
             except Exception: continue
             if abs((es.replace(second=0,microsecond=0)-key_start).total_seconds()) <= 60 and (not ex["course"] or ex["course"] in ev["summary"] or "考试" in ev["summary"]):
                 match = ev; break
-        notes = f"座位号：{ex['seat'] or '未注明'}。教师：{ex['teacher'] or '未注明'}。考试名称：{ex['name']}。来源：{source}。"
+        notes = ""
         if ex["start"].date() <= notify_end:
             all_upcoming.append({"title":title,"start":iso(ex["start"]),"location":ex["location"]})
         if match:
-            if (not match["summary"].startswith(("📝","🚨","🎯","💻","🧪","🗣️"))) or (f"来源：{source}" not in match.get("description", "")):
-                update_label(match["uid"], title, notes)
+            # Keep requirements added by the in-app re-review; strip only the
+            # legacy teacher/seat/source metadata.
+            desired_notes = clean_legacy_notes(match.get("description", ""))
+            if ((not match["summary"].startswith(("📝","🚨","🎯","💻","🧪","🗣️")))
+                    or (not is_exam_url(match.get("url") or ""))
+                    or desired_notes != match.get("description", "")):
+                update_label(match["uid"], title, desired_notes, EXAM_URL)
                 updated += 1
             continue
         create_event(title, ex["start"], ex["end"], ex["location"], notes,
-                     [iso(ex["start"] - dt.timedelta(days=1)), iso(ex["start"] - dt.timedelta(hours=1))])
-        existing.append({"summary":title,"start":iso(ex["start"]),"calendar":CAL})
+                     [iso(ex["start"] - dt.timedelta(days=1)), iso(ex["start"] - dt.timedelta(hours=1))], EXAM_URL)
+        existing.append({"summary":title,"start":iso(ex["start"]),"calendar":CAL,"description":"","url":EXAM_URL})
         added += 1; added_list.append({"title":title,"start":iso(ex["start"]),"location":ex["location"]})
     return added, updated, all_upcoming
 

@@ -9,7 +9,7 @@ Safety rules:
 - final/结业 exams are calendar-only events: they are never auto-answered or changed by the web automation;
 - existing events are updated only when the fingerprint or old DDL format matches.
 """
-import argparse, datetime as dt, hashlib, json, re, subprocess, urllib.error, urllib.request
+import argparse, datetime as dt, hashlib, json, re, subprocess, sys, urllib.error, urllib.request
 from pathlib import Path
 
 from schedule_prompt import extraction_prompt, course_context, parse_json_loose
@@ -31,6 +31,11 @@ from schedule_config import (
 from schedule_suppress import is_suppressed
 
 ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT.parent / "Shared"))
+from event_notes import (  # noqa: E402
+    clean_legacy_notes, clean_notes, merge_notes, fingerprint_from_notes,
+    fingerprint_from_url, schedule_url,
+)
 HOME = Path.home()
 APP_SUPPORT = HOME / "Documents/auto-command/data"
 LOG_ROOT = HOME / "Documents/auto-command/data/chatlogs"
@@ -233,6 +238,17 @@ def ddl_alarms(deadline, now, category="作业"):
     return [iso(t) for t in valid], "；".join(notes)
 
 
+def event_fingerprint(ev):
+    """Fingerprint from the event, preferring the hidden URL field."""
+    fp = ev.get("fingerprint")
+    if fp:
+        return fp
+    fp = fingerprint_from_url(ev.get("url") or "")
+    if fp:
+        return fp
+    return fingerprint_from_notes(ev.get("description") or "")
+
+
 def calendar_events(start, end):
     script = ROOT / "applescript/cal_list.applescript"
     args = ["osascript", str(script), iso(start), iso(end)] + all_calendars()
@@ -247,35 +263,42 @@ def calendar_events(start, end):
         location = f[6] if len(f) > 6 else ""
         alarm_offsets = parse_alarm_tokens(f[7], start_text) if len(f) > 7 else []
         category = category_for_calendar(f[0])
+        url = f[8] if len(f) > 8 else ""
+        fp = fingerprint_from_url(url) or fingerprint_from_notes(f[5])
         out.append({"calendar":f[0],"category":category,"uid":f[1],"summary":f[2],"start":f[3],"end":f[4],
                     "description":f[5],"location":location,"alarm_offsets":alarm_offsets,
-                    "kind":event_alarm_kind(f[2])})
+                    "kind":event_alarm_kind(f[2]), "url":url, "fingerprint":fp})
     return out
 
 
-def create_event(cal, summary, start, end, notes, alarms, location=""):
+def create_event(cal, summary, start, end, notes, alarms, location="", url=""):
     args = ["osascript", str(ROOT / "applescript/cal_add3.applescript"), cal, summary,
             iso(start), iso(end), location or "", notes] + alarms + [""]*(3-len(alarms))
+    args.append(url or "")
     p = subprocess.run(args, capture_output=True, text=True, timeout=90)
     if p.returncode != 0: raise RuntimeError((p.stderr or p.stdout).strip())
     return p.stdout.strip()
 
 
-def create_allday(cal, summary, start, end, notes, location=""):
+def create_allday(cal, summary, start, end, notes, location="", url=""):
     args = ["osascript", str(ROOT / "applescript/cal_add_allday.applescript"),
             cal, summary, iso(start), iso(end), notes]
     if location:
         args.append(location)
+    elif url:
+        args.append("")
+    if url:
+        args.append(url)
     p = subprocess.run(args, capture_output=True, text=True, timeout=90)
     if p.returncode != 0: raise RuntimeError((p.stderr or p.stdout).strip())
     return p.stdout.strip()
 
 
-def update_event(cal, uid, summary, start, end, notes, alarms, location=""):
+def update_event(cal, uid, summary, start, end, notes, alarms, location="", url=""):
     # Calendar's AppleScript delete-alarm support is unreliable. Create the
     # corrected event first, then remove the old one so alarms are replaced
     # exactly (-3h and -1h for DDL) instead of accumulating.
-    new_uid = create_event(cal, summary, start, end, notes, alarms, location)
+    new_uid = create_event(cal, summary, start, end, notes, alarms, location, url)
     try:
         delete_event(cal, uid)
     except Exception:
@@ -298,10 +321,10 @@ end tell'''
 def dedupe_owned_events(events):
     seen, keep, removed = {}, [], []
     for ev in events:
-        m = re.search(r'DSH-NIGHTLY:([0-9a-f-]{8,})', ev.get("description") or "")
-        if not m:
+        fp = event_fingerprint(ev)
+        if not fp:
             keep.append(ev); continue
-        key = (ev["calendar"], m.group(1))
+        key = (ev["calendar"], fp)
         if key in seen:
             try:
                 delete_event(ev["calendar"], ev["uid"])
@@ -316,7 +339,7 @@ def dedupe_owned_events(events):
 def remove_big_boards(events):
     removed = []
     for ev in list(events):
-        if "DSH-NIGHTLY:big-" in (ev.get("description") or ""):
+        if event_fingerprint(ev).startswith("DSH-NIGHTLY:big-"):
             try:
                 delete_event(ev["calendar"], ev["uid"])
                 events.remove(ev)
@@ -330,7 +353,8 @@ def migrate_owned_all_day(events):
     migrated = []
     for ev in list(events):
         desc = ev.get("description") or ""
-        if "DSH-NIGHTLY:" not in desc or "DSH-NIGHTLY:big-" in desc:
+        fp = event_fingerprint(ev)
+        if not fp or fp.startswith("DSH-NIGHTLY:big-"):
             continue
         if "截止" in ev.get("summary", "") or "DDL" in ev.get("summary", ""):
             continue
@@ -347,9 +371,11 @@ def migrate_owned_all_day(events):
             start = st.replace(hour=0, minute=0, second=0, microsecond=0)
             end = en.replace(hour=23, minute=59, second=59, microsecond=0)
             location = clean_location(ev.get("location"))
-            uid = create_allday(ev["calendar"], ev["summary"], start, end, desc, location)
+            notes = clean_legacy_notes(desc)
+            url = schedule_url(fp)
+            uid = create_allday(ev["calendar"], ev["summary"], start, end, notes, location, url)
             events.remove(ev)
-            events.append({"calendar":ev["calendar"],"uid":uid,"summary":ev["summary"],"start":iso(start),"end":iso(end),"description":desc,"location":location,"allDay":True})
+            events.append({"calendar":ev["calendar"],"uid":uid,"summary":ev["summary"],"start":iso(start),"end":iso(end),"description":notes,"location":location,"allDay":True,"fingerprint":fp,"url":url})
             migrated.append({"title":ev["summary"],"calendar":ev["calendar"],"start":iso(start),"end":iso(end)})
         except Exception:
             pass
@@ -368,7 +394,7 @@ def repair_owned_ddl(events, now):
     repaired = []
     for ev in list(events):
         description = ev.get("description") or ""
-        if "DSH-NIGHTLY:" not in description: continue
+        if not event_fingerprint(ev): continue
         summary = ev.get("summary", "")
         if "截止" not in summary: continue
         end = as_dt(ev.get("end"))
@@ -397,17 +423,13 @@ def repair_owned_ddl(events, now):
         new_end = deadline_at
         clean_summary = ddl_title(content)
         category = category_of_event(ev)
-        marker = ddl_reminder_marker(category)
-        aligned = abs((start - deadline_at).total_seconds()) < 1 and abs((end - new_end).total_seconds()) < 1 and summary == clean_summary and marker in description
+        aligned = abs((start - deadline_at).total_seconds()) < 1 and abs((end - new_end).total_seconds()) < 1 and summary == clean_summary
         if aligned: continue
         try:
             alarms, alarm_note = ddl_alarms(deadline_at, now, category)
-            notes = strip_ddl_reminder_marker(description)
-            if marker not in notes:
-                notes += "\n" + marker
-            if alarm_note:
-                notes += "\n" + alarm_note
-            update_event(ev["calendar"], ev["uid"], clean_summary, deadline_at, new_end, notes, alarms, clean_location(ev.get("location")))
+            notes = clean_legacy_notes(description)
+            url = ev.get("url") or schedule_url(event_fingerprint(ev))
+            update_event(ev["calendar"], ev["uid"], clean_summary, deadline_at, new_end, notes, alarms, clean_location(ev.get("location")), url)
             ev["summary"] = clean_summary; ev["start"] = iso(deadline_at); ev["end"] = iso(new_end); ev["description"] = notes
             repaired.append({"title":clean_summary,"calendar":ev["calendar"],"start":iso(deadline_at),"end":iso(new_end)})
         except Exception:
@@ -441,7 +463,7 @@ def _same_ddl_assignment(summary_a, summary_b):
 def dedupe_owned_ddl(events):
     groups = {}
     for ev in events:
-        if "DSH-NIGHTLY:" not in (ev.get("description") or ""): continue
+        if not event_fingerprint(ev): continue
         if "截止" not in ev.get("summary", ""): continue
         end = as_dt(ev.get("end")); start = as_dt(ev.get("start"))
         if not end: continue
@@ -463,7 +485,7 @@ def dedupe_owned_ddl(events):
     # Second pass for the same assignment under a different title, e.g. a lab
     # report named by its experiment topic instead of the course.
     candidates = [ev for ev in events
-                  if "DSH-NIGHTLY:" in (ev.get("description") or "")
+                  if event_fingerprint(ev)
                   and "截止" in ev.get("summary", "")
                   and as_dt(ev.get("end"))]
     merged = set()
@@ -514,7 +536,7 @@ def remove_all_day_for_ddl(events):
     ddl_keys = {(ddl_content_key(e["summary"]), (as_dt(e.get("start")) or dt.datetime.min).date()) for e in events if "截止" in e.get("summary", "")}
     removed = []
     for e in list(events):
-        if "DSH-NIGHTLY:" not in (e.get("description") or ""): continue
+        if not event_fingerprint(e): continue
         if "截止" in e.get("summary", ""): continue
         st, en = as_dt(e.get("start")), as_dt(e.get("end"))
         if not st or not en: continue
@@ -530,8 +552,7 @@ def remove_all_day_for_ddl(events):
 def remove_covered_timed_events(events):
     removed = []
     for ev in list(events):
-        desc = ev.get("description") or ""
-        if "DSH-NIGHTLY:" not in desc: continue
+        if not event_fingerprint(ev): continue
         st, en = as_dt(ev.get("start")), as_dt(ev.get("end"))
         if not st or not en: continue
         if st.hour == 0 and st.minute == 0 and en.hour == 23 and en.minute >= 59: continue
@@ -631,7 +652,7 @@ def normalized_title(s):
 
 def existing_match(events, candidate, fp):
     for ev in events:
-        if fp and fp in (ev.get("description") or ""):
+        if fp and event_fingerprint(ev) == fp:
             return ev
     kind = candidate.get("kind")
     target = candidate.get("calendar") or calendar_for(candidate.get("category", ""))
@@ -647,9 +668,8 @@ def existing_match(events, candidate, fp):
                 return ev
     for ev in events:
         if ev["calendar"] != target: continue
-        desc = ev.get("description") or ""
         # Never collapse the all-day homework board into its deadline event.
-        if "DSH-NIGHTLY:big-" in desc: continue
+        if event_fingerprint(ev).startswith("DSH-NIGHTLY:big-"): continue
         if kind == "ddl" and "截止" not in ev["summary"] and "DDL" not in ev["summary"]:
             continue
         if kind != "ddl" and ("截止" in ev["summary"] or "DDL" in ev["summary"]):
@@ -1357,7 +1377,7 @@ def repair_during_class_events(existing, now):
         return existing, repaired
     for ev in list(existing):
         description = ev.get('description') or ''
-        if 'DSH-NIGHTLY:' not in description:
+        if not event_fingerprint(ev):
             continue
         summary = ev.get('summary', '')
         if not is_during_class(summary + ' ' + description):
@@ -1380,17 +1400,10 @@ def repair_during_class_events(existing, now):
         try:
             category = category_of_event(ev)
             alarms, alarm_note = ddl_alarms(new_start, now, category)
-            notes = description
-            marker = '当堂时间修正'
-            if marker not in notes:
-                notes += '\n当堂=课堂开始：已按课程表“%s”修正为 %s。' % (
-                    rule.get('course', ''), new_start.strftime('%m-%d %H:%M'))
-            if 'DDL提醒' not in notes:
-                notes += '\n' + ddl_reminder_marker(category)
-            if alarm_note:
-                notes += '\n' + alarm_note
+            notes = clean_legacy_notes(description)
+            url = ev.get('url') or schedule_url(event_fingerprint(ev))
             new_uid = update_event(ev['calendar'], ev['uid'], new_title,
-                                   new_start, new_start, notes, alarms, clean_location(ev.get('location')))
+                                   new_start, new_start, notes, alarms, clean_location(ev.get('location')), url)
             ev['summary'] = new_title
             ev['start'] = iso(new_start)
             ev['end'] = iso(new_start)
@@ -1632,13 +1645,13 @@ def main():
                     if prior:
                         skipped.append({"title":e["title"],"reason":"已有同一 DDL，不用默认 20:00 覆盖","source":e.get("source","")})
                         continue
-                notes=f"{e['fingerprint']}\n来源：{e['source']}\n原文：{e['evidence']}\n{e['note']}".strip()
-                if location:
-                    notes += f"\n地点：{location}"
-                if alarm_note:
-                    notes += f"\n提醒：{alarm_note}"
+                # The calendar note is for people: only detailed requirements
+                # and the original chat excerpt.  Fingerprints and reminder
+                # rules live in the URL field / alarms.
+                notes = clean_notes(e.get("requirements"), e.get("evidence") or "")
+                event_url = schedule_url(e["fingerprint"])
                 if e["kind"] in ("exam_all_day", "all_day"):
-                    already = next((ev for ev in existing if e["fingerprint"] in (ev.get("description") or "")), None)
+                    already = next((ev for ev in existing if event_fingerprint(ev) == e["fingerprint"]), None)
                     if not already:
                         already = next((ev for ev in existing
                                         if ev["calendar"] == target_calendar
@@ -1655,10 +1668,13 @@ def main():
                         if same_all_day:
                             updated.append({"title":e["title"],"calendar":e["category"],"start":iso(old_start),"end":iso(old_end),"location":location,"alarms":[],"alarm_note":"全天日程已存在"})
                             continue
+                        if already:
+                            notes = merge_notes(already.get("description") or "",
+                                                e.get("requirements"), e.get("evidence") or "")
                         delete_event(already["calendar"], already["uid"])
                         existing.remove(already)
-                    uid=create_allday(target_calendar,e["title"],e["start"],e["end"],notes,location)
-                    existing.append({"calendar":target_calendar,"category":e["category"],"uid":uid,"summary":e["title"],"start":iso(e["start"]),"end":iso(e["end"]),"description":notes,"location":location,"allDay":True})
+                    uid=create_allday(target_calendar,e["title"],e["start"],e["end"],notes,location,event_url)
+                    existing.append({"calendar":target_calendar,"category":e["category"],"uid":uid,"summary":e["title"],"start":iso(e["start"]),"end":iso(e["end"]),"description":notes,"location":location,"allDay":True,"fingerprint":e["fingerprint"],"url":event_url})
                     created.append({"title":e["title"],"calendar":e["category"],"start":iso(e["start"]),"end":iso(e["end"]),"location":location,"alarms":[],"alarm_note":"全天日程","all_day":True})
                     continue
                 covered = next((ev for ev in existing
@@ -1672,11 +1688,16 @@ def main():
                 if match and not location:
                     location = clean_location(match.get("location"))
                 if match:
-                    update_event(match["calendar"],match["uid"],e["title"],e["start"],e["end"],notes,alarms,location)
+                    target_url = match.get("url") or event_url
+                    # Keep previous review bullets when the fresh extraction
+                    # only has the original excerpt again.
+                    update_notes = merge_notes(match.get("description") or "",
+                                               e.get("requirements"), e.get("evidence") or "")
+                    update_event(match["calendar"],match["uid"],e["title"],e["start"],e["end"],update_notes,alarms,location,target_url)
                     updated.append({"title":e["title"],"calendar":e["category"],"start":iso(e["start"]),"end":iso(e["end"]),"location":location,"alarms":alarms,"alarm_note":alarm_note})
                 else:
-                    uid=create_event(target_calendar,e["title"],e["start"],e["end"],notes,alarms,location)
-                    existing.append({"calendar":target_calendar,"category":e["category"],"uid":uid,"summary":e["title"],"start":iso(e["start"]),"end":iso(e["end"]),"description":notes,"location":location,"alarm_offsets":[int((dt.datetime.fromisoformat(a)-e["start"]).total_seconds()/60) for a in alarms]})
+                    uid=create_event(target_calendar,e["title"],e["start"],e["end"],notes,alarms,location,event_url)
+                    existing.append({"calendar":target_calendar,"category":e["category"],"uid":uid,"summary":e["title"],"start":iso(e["start"]),"end":iso(e["end"]),"description":notes,"location":location,"alarm_offsets":[int((dt.datetime.fromisoformat(a)-e["start"]).total_seconds()/60) for a in alarms],"fingerprint":e["fingerprint"],"url":event_url})
                     created.append({"title":e["title"],"calendar":e["category"],"start":iso(e["start"]),"end":iso(e["end"]),"location":location,"alarms":alarms,"alarm_note":alarm_note})
             except Exception as exc:
                 skipped.append({"title":e["title"],"reason":"写入失败: "+str(exc)})
@@ -1693,8 +1714,9 @@ def main():
             try:
                 category = category_of_event(o["event"])
                 alarms, alarm_note = ddl_alarms(o["start"], now, category)
-                notes=f"{o['fingerprint']}\n旧格式迁移：{o['event']['summary']}\n{o['note']}\n{ddl_reminder_marker(category)}"
-                update_event(o["event"]["calendar"],o["event"]["uid"],o["title"],o["start"],o["end"],notes,alarms,clean_location(o["event"].get("location")))
+                notes=clean_legacy_notes(o["event"].get("description") or "")
+                old_url=o["event"].get("url") or schedule_url(o["fingerprint"])
+                update_event(o["event"]["calendar"],o["event"]["uid"],o["title"],o["start"],o["end"],notes,alarms,clean_location(o["event"].get("location")),old_url)
                 updated.append({"title":o["title"],"calendar":o["event"]["calendar"],"start":iso(o["start"]),"end":iso(o["end"]),"location":clean_location(o["event"].get("location")),"alarms":alarms,"alarm_note":alarm_note})
             except Exception as exc:
                 skipped.append({"title":o["title"],"reason":"旧格式更新失败: "+str(exc)})

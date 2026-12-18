@@ -33,8 +33,11 @@ struct AIWidgetDeadlineItem: Codable, Equatable {
 }
 
 enum AIAdviceCache {
-    /// WidgetKit 的 kind，和 AdviceWidget.swift 里的 StaticConfiguration 保持一致。
+    /// 建议小组件的 kind，和 AdviceWidget.swift 里的 StaticConfiguration 保持一致。
     static let widgetKind = "AutomationAdviceWidget"
+
+    /// 独立的「倒计时」中号小组件 kind。
+    static let deadlineWidgetKind = "AutomationDeadlineWidget"
 
     /// 主应用把建议写在这里（和原来的缓存是同一份内容）。
     static let sourceURL = dataURL(home: realHome)
@@ -45,9 +48,18 @@ enum AIAdviceCache {
     static let widgetSnapshotURL = URL(fileURLWithPath: realHome)
         .appendingPathComponent("Library/Application Support/自动化指令/ai_advice.json")
 
-    /// 大号小组件的「截止事项倒计时」快照，和 AI 建议分开保存：两侧独立变化。
+    /// 大号小组件和独立「倒计时」小组件共用的截止事项快照。
     static let widgetDeadlinesURL = URL(fileURLWithPath: realHome)
         .appendingPathComponent("Library/Application Support/自动化指令/widget_deadlines.json")
+
+    /// 桌面小组件在 App 未运行时重新请求 AI 建议所需的日程上下文。
+    static let widgetAdviceInputURL = URL(fileURLWithPath: realHome)
+        .appendingPathComponent("Library/Application Support/自动化指令/widget_advice_input.json")
+
+    /// 小组件独立生成建议时读取的 API key。文件只允许当前用户读写（0600），
+    /// 位于小组件沙盒已有的只读例外目录内；不会写入文稿目录。
+    static let widgetKeyURL = URL(fileURLWithPath: realHome)
+        .appendingPathComponent("Library/Application Support/自动化指令/widget_api_key.txt")
 
     /// 沙盒进程里的 `NSHomeDirectory()` 是容器目录，桌面小组件必须用真实用户目录。
     static var realHome: String {
@@ -74,6 +86,53 @@ enum AIAdviceCache {
     static func loadWidgetDeadlines() -> [AIWidgetDeadlineItem] {
         guard let data = try? Data(contentsOf: widgetDeadlinesURL) else { return [] }
         return (try? JSONDecoder().decode([AIWidgetDeadlineItem].self, from: data)) ?? []
+    }
+
+    static func loadWidgetAdviceInput() -> AIWidgetAdviceInput? {
+        guard let data = try? Data(contentsOf: widgetAdviceInputURL) else { return nil }
+        return try? JSONDecoder().decode(AIWidgetAdviceInput.self, from: data)
+    }
+
+    @discardableResult
+    static func writeWidgetAdviceInput(_ input: AIWidgetAdviceInput) -> Bool {
+        guard input.version == AIAdviceWidgetSupport.currentVersion,
+              let data = try? JSONEncoder().encode(input) else { return false }
+        return writeSharedFile(data, to: widgetAdviceInputURL)
+    }
+
+    /// 主 App 把 key 写入小组件可读的 0600 文件；小组件不直接碰钥匙串，
+    /// 这样 App 退出后仍能按当前时间重新请求建议。
+    @discardableResult
+    static func writeWidgetKey(_ key: String) -> Bool {
+        let value = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty, let data = value.data(using: .utf8) else { return false }
+        if let current = loadWidgetKey(), current == value { return true }
+        return writeSharedFile(data, to: widgetKeyURL)
+    }
+
+    static func loadWidgetKey() -> String? {
+        guard let data = try? Data(contentsOf: widgetKeyURL),
+              let value = String(data: data, encoding: .utf8) else { return nil }
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    static func removeWidgetKey() {
+        try? FileManager.default.removeItem(at: widgetKeyURL)
+    }
+
+    private static func writeSharedFile(_ data: Data, to url: URL) -> Bool {
+        let directory = url.deletingLastPathComponent()
+        do {
+            try FileManager.default.createDirectory(at: directory,
+                                                    withIntermediateDirectories: true)
+            try data.write(to: url, options: .atomic)
+            try FileManager.default.setAttributes([.posixPermissions: 0o600],
+                                                  ofItemAtPath: url.path)
+            return true
+        } catch {
+            return false
+        }
     }
 
     /// 把建议镜像给桌面小组件。失败不打断主流程。

@@ -24,6 +24,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT.parent / "Shared"))
 
 from schedule_rules import (  # noqa: E402
     alarm_rule_note, alarm_times, clean_location, ddl_title, event_alarm_kind,
@@ -31,6 +32,7 @@ from schedule_rules import (  # noqa: E402
     resolve_event_extras, strip_schedule_prefix,
 )
 from schedule_suppress import remove_suppressed  # noqa: E402
+from event_notes import clean_notes, schedule_url  # noqa: E402
 from schedule_config import (  # noqa: E402
     all_calendars, calendar_for, category_for_calendar, reminders_for,
 )
@@ -170,32 +172,15 @@ def main():
 
     fp_src = f"confirm|{category}|{content}|{sel.date()}"
     fp = "DSH-NIGHTLY:" + hashlib.sha1(fp_src.encode()).hexdigest()[:16]
-    if mode == "deadline":
-        time_note = f"截止：{end:%Y-%m-%d %H:%M}"
-    elif start.date() == end.date():
-        time_note = f"时间：{start:%Y-%m-%d %H:%M}–{end:%H:%M}"
-    else:
-        time_note = f"时间：{start:%Y-%m-%d %H:%M}–{end:%Y-%m-%d %H:%M}"
-    notes = f"{fp}\n用户确认后写入。\n{time_note}"
-    if location:
-        notes += f"\n地点：{location}"
-    if requirements:
-        notes += "\n详细要求："
-        for line in requirements.split("\n"):
-            notes += f"\n• {line}"
-    elif evidence:
-        # Even without a successful review, the original wording is more
-        # useful in the calendar than silently dropping the requirement.
-        notes += f"\n详细要求（原文）：\n{evidence.strip()}"
-    notes += f"\n来源：{source}"
-    if rule_note:
-        notes += f"\n提醒：{rule_note}"
-    if mode == "deadline":
-        notes += "\nDDL：截止时刻本身；不代做、不提交。"
+    # The note is for people: detailed requirements and the original chat
+    # excerpt only.  The fingerprint lives in the event URL, reminders are the
+    # actual calendar alarms.
+    notes = clean_notes(requirements, evidence)
 
     args = ["osascript", str(ROOT / "applescript/cal_add3.applescript"),
             target_calendar, final, iso(start), iso(end), location, notes]
     args += [iso(a) for a in alarms] + [""] * (3 - len(alarms))
+    args.append(schedule_url(fp))
     p = subprocess.run(args, capture_output=True, text=True, timeout=90)
     if p.returncode != 0:
         raise SystemExit((p.stderr or p.stdout).strip())

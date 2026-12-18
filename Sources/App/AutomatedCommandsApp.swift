@@ -1,5 +1,6 @@
 // 自动化指令 · AutomatedCommandsApp
 
+import AppIntents
 import AppKit
 import ApplicationServices
 import Combine
@@ -12,6 +13,15 @@ import UserNotifications
 @main
 struct AutomatedCommandsApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+
+    init() {
+        // Siri/快捷指令可以在没有 UI 的情况下冷启动 App 来执行 App Intent。
+        // 依赖必须在 App.init() 注册，不能等到某个视图出现。
+        // 先把 @MainActor 单例取到局部变量，再交给依赖管理器的 @Sendable
+        // provider，避免它在后台读取主线程隔离的静态属性。
+        let model = AppModel.shared
+        AppDependencyManager.shared.add(dependency: model)
+    }
 
     var body: some Scene {
         Window(String(localized: "自动化指令"), id: "main") {

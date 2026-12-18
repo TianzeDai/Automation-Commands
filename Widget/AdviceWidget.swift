@@ -1,6 +1,6 @@
 // 自动化指令 · AdviceWidget
 // macOS 桌面小组件：显示「日程看板 › 概述 › 建议」的 AI 建议；
-// 大号布局在三建议下方显示「截止事项倒计时」（标题简化为「倒计时」）。
+// 大号布局在三建议下方显示「截止事项倒计时」，另有独立的「倒计时」中号卡片。
 // 主应用把建议与倒计时分别镜像到 Application Support，小组件只读快照。
 
 import AppKit
@@ -8,22 +8,27 @@ import SwiftUI
 import WidgetKit
 
 private let adviceDeepLink = URL(string: "automationcommands://schedule/overview")
-
-// 沿用原生小组件的纵向渐变结构，主色换回应用原来的主题蓝。
-private let widgetBlueTop = Color(red: 0x39 / 255.0, green: 0x8F / 255.0, blue: 1.0)
-private let widgetBlueBase = Color(red: 0x28 / 255.0, green: 0x88 / 255.0, blue: 1.0)
-private let widgetBlueBottom = Color(red: 0x1B / 255.0, green: 0x83 / 255.0, blue: 1.0)
-private let widgetInk = Color(red: 0.03, green: 0.07, blue: 0.14)
-private let widgetAccent = Color(red: 0.04, green: 0.20, blue: 0.48)
-private let widgetPrimary = widgetInk
-private let widgetSecondary = widgetInk.opacity(0.78)
-private let widgetTertiary = widgetInk.opacity(0.55)
-private let widgetIconBoxFill = Color.white.opacity(0.18)
+private let overviewBlue = Color(red: 0x28 / 255.0, green: 0x88 / 255.0, blue: 1.0)
 
 struct AdviceWidgetEntry: TimelineEntry {
     let date: Date
     let content: AIAdviceContent?
     let deadlines: [AIWidgetDeadlineItem]
+}
+
+private enum WidgetAdviceLocalCache {
+    private static let defaultsKey = "widget_generated_advice_v1"
+
+    static func load() -> AIAdviceContent? {
+        guard let data = UserDefaults.standard.data(forKey: defaultsKey) else { return nil }
+        return try? JSONDecoder().decode(AIAdviceContent.self, from: data)
+    }
+
+    static func save(_ content: AIAdviceContent) {
+        guard let data = try? JSONEncoder().encode(content) else { return }
+        UserDefaults.standard.set(data, forKey: defaultsKey)
+        UserDefaults.standard.synchronize()
+    }
 }
 
 struct AdviceWidgetProvider: TimelineProvider {
@@ -62,32 +67,162 @@ struct AdviceWidgetProvider: TimelineProvider {
         AdviceWidgetEntry(date: Date(), content: Self.sample, deadlines: Self.sampleDeadlines)
     }
 
+    private static let session: URLSession = {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = 45
+        configuration.timeoutIntervalForResource = 50
+        return URLSession(configuration: configuration)
+    }()
+
     func getSnapshot(in context: Context, completion: @escaping (AdviceWidgetEntry) -> Void) {
-        let content = AIAdviceCache.loadWidgetSnapshot() ?? (context.isPreview ? Self.sample : nil)
+        let now = Date()
+        let content = latestContent() ?? (context.isPreview ? Self.sample : nil)
         let storedDeadlines = AIAdviceCache.loadWidgetDeadlines()
         let deadlines = storedDeadlines.isEmpty && context.isPreview ? Self.sampleDeadlines : storedDeadlines
-        completion(AdviceWidgetEntry(date: Date(), content: content, deadlines: deadlines))
+        completion(AdviceWidgetEntry(date: now, content: content, deadlines: deadlines))
     }
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<AdviceWidgetEntry>) -> Void) {
         let now = Date()
-        let entry = AdviceWidgetEntry(date: now,
-                                       content: AIAdviceCache.loadWidgetSnapshot(),
-                                       deadlines: AIAdviceCache.loadWidgetDeadlines())
-        // 建议按当前时刻变化，主应用写入新内容时也会立刻 reload；
-        // 这里每半小时兜底刷新一次，保证跨过时间分桶后不会长期停在旧内容。
+        let deadlines = AIAdviceCache.loadWidgetDeadlines()
+        let input = AIAdviceCache.loadWidgetAdviceInput()
+        let expectedSignature = input.map { AIAdviceWidgetSupport.adviceSignature(for: $0, now: now) }
+
+        if let current = currentContent(now: now, signature: expectedSignature) {
+            let entry = AdviceWidgetEntry(date: now, content: current, deadlines: deadlines)
+            completion(Timeline(entries: [entry], policy: .after(nextBucket(after: now))))
+            return
+        }
+
+        guard let input, let expectedSignature,
+              let key = AIAdviceCache.loadWidgetKey(), !key.isEmpty else {
+            let entry = AdviceWidgetEntry(date: now,
+                                          content: latestContent(),
+                                          deadlines: deadlines)
+            completion(Timeline(entries: [entry], policy: .after(nextBucket(after: now))))
+            return
+        }
+
+        requestAdvice(input: input, key: key, signature: expectedSignature, now: now) { content in
+            let entry = AdviceWidgetEntry(date: now,
+                                          content: content ?? self.latestContent(),
+                                          deadlines: deadlines)
+            let next = content == nil ? now.addingTimeInterval(10 * 60) : nextBucket(after: now)
+            completion(Timeline(entries: [entry], policy: .after(next)))
+        }
+    }
+
+    /// 与最后一次写入的日程上下文处于同一时间桶、同一签名，或没有上下文时
+    /// 处于当前 30 分钟桶，才算“已经是最新建议”。
+    private func currentContent(now: Date, signature: String?) -> AIAdviceContent? {
+        let candidates = [AIAdviceCache.loadWidgetSnapshot(), WidgetAdviceLocalCache.load()]
+            .compactMap { $0 }
+        if let signature {
+            return candidates.filter { $0.windowSignature == signature }
+                .max(by: { generatedAt($0) < generatedAt($1) })
+        }
+        return candidates.filter { AIAdviceWidgetSupport.isCurrentBucket($0.generatedAt, now: now) }
+            .max(by: { generatedAt($0) < generatedAt($1) })
+    }
+
+    private func latestContent() -> AIAdviceContent? {
+        [AIAdviceCache.loadWidgetSnapshot(), WidgetAdviceLocalCache.load()]
+            .compactMap { $0 }
+            .max(by: { generatedAt($0) < generatedAt($1) })
+    }
+
+    private func generatedAt(_ content: AIAdviceContent) -> Date {
+        AIAdviceWidgetSupport.parseDate(content.generatedAt) ?? .distantPast
+    }
+
+    private func nextBucket(after now: Date) -> Date {
         let calendar = Calendar.current
         let minute = calendar.component(.minute, from: now)
         let delta = 30 - (minute % 30)
-        let next = calendar.date(byAdding: .minute, value: delta == 0 ? 30 : delta, to: now)
+        return calendar.date(byAdding: .minute, value: delta == 0 ? 30 : delta, to: now)
             ?? now.addingTimeInterval(30 * 60)
-        completion(Timeline(entries: [entry], policy: .after(next)))
     }
+
+    private func requestAdvice(input: AIWidgetAdviceInput,
+                               key: String,
+                               signature: String,
+                               now: Date,
+                               completion: @escaping (AIAdviceContent?) -> Void) {
+        let prompt = AIAdviceWidgetSupport.prompt(for: input, now: now)
+        let body: [String: Any] = [
+            "model": "deepseek-chat",
+            "messages": [["role": "user", "content": prompt]],
+            "max_tokens": 320,
+            "temperature": 0.3,
+            "response_format": ["type": "json_object"]
+        ]
+        guard let payload = try? JSONSerialization.data(withJSONObject: body),
+              let url = URL(string: "https://api.deepseek.com/chat/completions") else {
+            completion(nil)
+            return
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        request.httpBody = payload
+        Self.session.dataTask(with: request) { data, response, _ in
+            let content = Self.decodeAdvice(data: data,
+                                            response: response,
+                                            input: input,
+                                            signature: signature,
+                                            now: now)
+            DispatchQueue.main.async {
+                if let content {
+                    WidgetAdviceLocalCache.save(content)
+                }
+                completion(content)
+            }
+        }.resume()
+    }
+
+    private static func decodeAdvice(data: Data?,
+                                     response: URLResponse?,
+                                     input: AIWidgetAdviceInput,
+                                     signature: String,
+                                     now: Date) -> AIAdviceContent? {
+        guard let data,
+              let http = response as? HTTPURLResponse, http.statusCode == 200,
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let choices = root["choices"] as? [[String: Any]],
+              let message = choices.first?["message"] as? [String: Any],
+              let raw = message["content"] as? String else { return nil }
+        var cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        cleaned = cleaned.replacingOccurrences(of: "^```(?:json)?\\s*", with: "",
+                                               options: .regularExpression)
+        cleaned = cleaned.replacingOccurrences(of: "\\s*```$", with: "",
+                                               options: .regularExpression)
+        guard let contentData = cleaned.data(using: .utf8),
+              let reply = try? JSONDecoder().decode(AIAdvicePayload.self, from: contentData) else {
+            return nil
+        }
+        let suggestions = AIAdviceWidgetSupport.validatedSuggestions(from: reply, input: input)
+        guard !suggestions.isEmpty else { return nil }
+        return AIAdviceContent(suggestions: suggestions,
+                               generatedAt: AIAdviceWidgetSupport.isoString(now),
+                               windowSignature: signature)
+    }
+}
+
+enum AdviceWidgetMode {
+    case advice
+    case deadlines
 }
 
 struct AdviceWidgetEntryView: View {
     @Environment(\.widgetFamily) private var family
     let entry: AdviceWidgetEntry
+    let mode: AdviceWidgetMode
+
+    init(entry: AdviceWidgetEntry, mode: AdviceWidgetMode = .advice) {
+        self.entry = entry
+        self.mode = mode
+    }
 
     private var suggestions: [AIAdviceSuggestion] {
         entry.content?.suggestions ?? []
@@ -97,31 +232,34 @@ struct AdviceWidgetEntryView: View {
         family == .systemSmall ? Array(suggestions.prefix(1)) : Array(suggestions.prefix(3))
     }
 
+    // 大号和中号共用同一套图标/文字栅格；大号多出的高度只用来分配
+    // 分区间距和「倒计时」区块，不再单独放大字号或增加建议行数。
     private var titleSize: CGFloat {
-        family == .systemLarge ? 16 : 14
+        14
     }
 
     private var bodySize: CGFloat {
-        switch family {
-        case .systemSmall: return 12
-        case .systemLarge: return 13
-        default: return 12.5
-        }
+        family == .systemSmall ? 12 : 12.5
     }
 
     private var lineLimit: Int {
-        family == .systemLarge ? 2 : 1
+        1
     }
 
     var body: some View {
         Group {
-            switch family {
-            case .systemSmall:
-                smallLayout
-            case .systemLarge:
-                largeLayout
-            default:
-                mediumLayout
+            switch mode {
+            case .advice:
+                switch family {
+                case .systemSmall:
+                    smallLayout
+                case .systemLarge:
+                    largeLayout
+                default:
+                    mediumLayout
+                }
+            case .deadlines:
+                countdownLayout
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -139,13 +277,13 @@ struct AdviceWidgetEntryView: View {
                     iconBox(symbol: first.symbol, size: 44)
                     Text("建议")
                         .font(.system(size: titleSize, weight: .bold))
-                        .foregroundStyle(widgetPrimary)
+                        .foregroundStyle(.primary)
                     Spacer(minLength: 0)
                 }
                 Spacer(minLength: 8)
                 Text(first.text)
                     .font(.system(size: bodySize, weight: .medium))
-                    .foregroundStyle(widgetPrimary)
+                    .foregroundStyle(.primary)
                     .fixedSize(horizontal: false, vertical: true)
                     .multilineTextAlignment(.leading)
                 Spacer(minLength: 0)
@@ -156,14 +294,12 @@ struct AdviceWidgetEntryView: View {
         }
     }
 
-    /// 中号：三条建议在固定高度内均匀铺开，最后一条贴近内容区底部。
+    /// 中号：不显示「建议」标题和图标，三条建议用弹性间距铺满整个小组件。
     private var mediumLayout: some View {
         VStack(alignment: .leading, spacing: 0) {
-            header
             if suggestions.isEmpty {
                 emptyState
             } else {
-                Spacer(minLength: 8)
                 ForEach(Array(visibleSuggestions.enumerated()), id: \.offset) { index, suggestion in
                     row(suggestion)
                     if index < visibleSuggestions.count - 1 {
@@ -199,15 +335,36 @@ struct AdviceWidgetEntryView: View {
                         }
                     }
                 }
-                if let updated = updatedText {
-                    Spacer(minLength: 8)
-                    Text(updated)
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(widgetTertiary)
-                } else {
-                    Spacer(minLength: 0)
+                Spacer(minLength: 0)
+            }
+        }
+    }
+
+    /// 独立中号「倒计时」小组件：不显示标题和图标，只留三条倒计时。
+    private var countdownLayout: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if entry.deadlines.isEmpty {
+                deadlineEmptyState
+            } else {
+                ForEach(Array(entry.deadlines.prefix(3).enumerated()), id: \.offset) { index, item in
+                    deadlineRow(item)
+                    if index < min(entry.deadlines.count, 3) - 1 {
+                        Spacer(minLength: 6)
+                    }
                 }
             }
+        }
+    }
+
+    private var deadlineEmptyState: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Spacer(minLength: 0)
+            Text("暂无截止事项")
+                .font(.system(size: bodySize + 1, weight: .semibold))
+            Text("有截止事项时会显示倒计时")
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(.secondary)
+            Spacer(minLength: 0)
         }
     }
 
@@ -223,10 +380,10 @@ struct AdviceWidgetEntryView: View {
         HStack(alignment: .center, spacing: 6) {
             Image(systemName: icon)
                 .font(.system(size: titleSize - 2, weight: .semibold))
-                .foregroundStyle(widgetAccent)
+                .foregroundStyle(overviewBlue)
             Text(title)
                 .font(.system(size: titleSize, weight: .bold))
-                .foregroundStyle(widgetPrimary)
+                .foregroundStyle(.primary)
             Spacer(minLength: 0)
         }
     }
@@ -236,7 +393,7 @@ struct AdviceWidgetEntryView: View {
             iconBox(symbol: suggestion.symbol, size: 24)
             Text(suggestion.text)
                 .font(.system(size: bodySize, weight: .medium))
-                .foregroundStyle(widgetPrimary)
+                .foregroundStyle(.primary)
                 .lineLimit(lineLimit)
                 .minimumScaleFactor(0.9)
                 .fixedSize(horizontal: false, vertical: true)
@@ -250,13 +407,13 @@ struct AdviceWidgetEntryView: View {
             VStack(spacing: 0) {
                 Text(countdown.value)
                     .font(.system(size: 16, weight: .semibold, design: .rounded))
-                    .foregroundStyle(widgetAccent)
+                    .foregroundStyle(overviewBlue)
                     .monospacedDigit()
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
                 Text(countdown.unit)
                     .font(.system(size: 9, weight: .medium))
-                    .foregroundStyle(widgetSecondary)
+                    .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
             .frame(width: 48)
@@ -264,7 +421,7 @@ struct AdviceWidgetEntryView: View {
                 HStack(spacing: 4) {
                     Text(item.title)
                         .font(.system(size: bodySize, weight: .medium))
-                        .foregroundStyle(widgetPrimary)
+                        .foregroundStyle(.primary)
                         .lineLimit(1)
                         .minimumScaleFactor(0.9)
                     if item.isCompleted {
@@ -275,7 +432,7 @@ struct AdviceWidgetEntryView: View {
                 }
                 Text(item.timeText)
                     .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(widgetSecondary)
+                    .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
             Spacer(minLength: 0)
@@ -307,10 +464,10 @@ struct AdviceWidgetEntryView: View {
     private func iconBox(symbol: String, size: CGFloat) -> some View {
         ZStack {
             RoundedRectangle(cornerRadius: size * 0.29, style: .continuous)
-                .fill(widgetIconBoxFill)
+                .fill(overviewBlue.opacity(0.16))
             Image(systemName: symbol)
                 .font(.system(size: size * 0.46, weight: .semibold))
-                .foregroundStyle(widgetAccent)
+                .foregroundStyle(overviewBlue)
         }
         .frame(width: size, height: size)
     }
@@ -320,43 +477,46 @@ struct AdviceWidgetEntryView: View {
             Spacer(minLength: 0)
             Text("暂无 AI 建议")
                 .font(.system(size: bodySize + 1, weight: .semibold))
-                .foregroundStyle(widgetPrimary)
             Text("打开自动化指令查看")
                 .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(widgetSecondary)
+                .foregroundStyle(.secondary)
             Spacer(minLength: 0)
         }
     }
 
-    private var updatedText: String? {
-        guard let raw = entry.content?.generatedAt, !raw.isEmpty else { return nil }
-        let parser = DateFormatter()
-        parser.locale = Locale(identifier: "en_US_POSIX")
-        parser.dateFormat = "yyyy-MM-dd'T'HH:mm:ss"
-        guard let date = parser.date(from: raw) else { return nil }
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "zh_CN")
-        formatter.dateFormat = "更新于 HH:mm"
-        return formatter.string(from: date)
-    }
-
     private var widgetBackground: some View {
-        LinearGradient(stops: [
-            .init(color: widgetBlueTop, location: 0),
-            .init(color: widgetBlueBase, location: 0.5),
-            .init(color: widgetBlueBottom, location: 1)
-        ], startPoint: .top, endPoint: .bottom)
+        // 使用 macOS 原生窗口背景色：浅色外观为纯白，深色外观自动适配。
+        Color(nsColor: .windowBackgroundColor)
     }
 }
 
-@main
-struct AdviceWidgets: Widget {
+struct AdviceWidget: Widget {
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: AIAdviceCache.widgetKind, provider: AdviceWidgetProvider()) { entry in
-            AdviceWidgetEntryView(entry: entry)
+            AdviceWidgetEntryView(entry: entry, mode: .advice)
         }
         .configurationDisplayName("日程建议")
         .description("显示最重要、最紧急的 AI 建议；大号还会列出截止事项倒计时。")
         .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
+    }
+}
+
+struct DeadlineWidget: Widget {
+    var body: some WidgetConfiguration {
+        StaticConfiguration(kind: AIAdviceCache.deadlineWidgetKind,
+                            provider: AdviceWidgetProvider()) { entry in
+            AdviceWidgetEntryView(entry: entry, mode: .deadlines)
+        }
+        .configurationDisplayName("倒计时")
+        .description("专门显示截止事项倒计时，最多 3 条。")
+        .supportedFamilies([.systemMedium])
+    }
+}
+
+@main
+struct AdviceWidgets: WidgetBundle {
+    var body: some Widget {
+        AdviceWidget()
+        DeadlineWidget()
     }
 }

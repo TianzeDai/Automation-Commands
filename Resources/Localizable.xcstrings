@@ -11840,6 +11840,886 @@
           }
         }
       }
+    },
+    "名称": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Name"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "名称"
+          }
+        }
+      }
+    },
+    "自动化在“自动化指令”里的显示名称，例如“聊天日程提取”。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The automation's display name in Automation Commands, for example “Chat Schedule Extraction”."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自动化在“自动化指令”里的显示名称，例如“聊天日程提取”。"
+          }
+        }
+      }
+    },
+    "用途": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Purpose"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "用途"
+          }
+        }
+      }
+    },
+    "这个自动化在“自动化指令”里会做什么，例如播放课程视频或把课表写入日历。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "What this automation does in Automation Commands, for example playing a course video or writing a timetable into Calendar."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这个自动化在“自动化指令”里会做什么，例如播放课程视频或把课表写入日历。"
+          }
+        }
+      }
+    },
+    "自动化运行结果": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Automation Run Result"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自动化运行结果"
+          }
+        }
+      }
+    },
+    "本次启动的自动化名称。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The name of the automation started by this request."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本次启动的自动化名称。"
+          }
+        }
+      }
+    },
+    "已启动": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Started"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已启动"
+          }
+        }
+      }
+    },
+    "为真表示启动请求已经发出，自动化开始运行。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "True when the start request was accepted and the automation has begun running."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "为真表示启动请求已经发出，自动化开始运行。"
+          }
+        }
+      }
+    },
+    "说明": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Details"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "说明"
+          }
+        }
+      }
+    },
+    "给用户的简短结果说明。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A short explanation of the result for the user."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "给用户的简短结果说明。"
+          }
+        }
+      }
+    },
+    "运行自动化": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Run Automation"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "运行自动化"
+          }
+        }
+      }
+    },
+    "课程": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Course"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "课程"
+          }
+        }
+      }
+    },
+    "播放": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Play"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "播放"
+          }
+        }
+      }
+    },
+    "run": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "run"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "run"
+          }
+        }
+      }
+    },
+    "start": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "start"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "start"
+          }
+        }
+      }
+    },
+    "已开始运行%@。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Started running %@."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已开始运行%@。"
+          }
+        }
+      }
+    },
+    "要运行的已安装自动化，例如“聊天日程提取”“中国大学MOOC”或“课程录入”。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The installed automation to run, for example “Chat Schedule Extraction”, “China University MOOC”, or “Course Import”."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "要运行的已安装自动化，例如“聊天日程提取”“中国大学MOOC”或“课程录入”。"
+          }
+        }
+      }
+    },
+    "当下行动建议": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Current Action Advice"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当下行动建议"
+          }
+        }
+      }
+    },
+    "按“最该先做”到“其次”的顺序排列的 AI 建议，最多三条，每条是一句可以立刻执行的行动。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AI suggestions ordered from most to least urgent, at most three; each is one action the user can take right now."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "按“最该先做”到“其次”的顺序排列的 AI 建议，最多三条，每条是一句可以立刻执行的行动。"
+          }
+        }
+      }
+    },
+    "这条建议生成时的时间，格式为 yyyy-MM-dd'T'HH:mm:ss，使用用户本地时区。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "When this advice was generated, in yyyy-MM-dd'T'HH:mm:ss format and the user's local time zone."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这条建议生成时的时间，格式为 yyyy-MM-dd'T'HH:mm:ss，使用用户本地时区。"
+          }
+        }
+      }
+    },
+    "是否较旧": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Is Outdated"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "是否较旧"
+          }
+        }
+      }
+    },
+    "为真表示这次没能生成新建议，返回的是上一次保存在本机日程看板里的建议。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "True when new advice could not be generated and the last saved advice from the Schedule Board is returned."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "为真表示这次没能生成新建议，返回的是上一次保存在本机日程看板里的建议。"
+          }
+        }
+      }
+    },
+    "提示": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Note"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "提示"
+          }
+        }
+      }
+    },
+    "没有生成新建议时给用户的原因说明；新建议生成成功时为空。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Why new advice could not be generated, for the user; empty when new advice succeeded."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有生成新建议时给用户的原因说明；新建议生成成功时为空。"
+          }
+        }
+      }
+    },
+    "查看当下建议": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Get Current Advice"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查看当下建议"
+          }
+        }
+      }
+    },
+    "读取“自动化指令”日程看板里由 AI 给出的当下行动建议，按最该先做的顺序返回。它会根据系统日历中过去七天到未来七天的日程和当前时刻生成建议；不会修改日历。没有可用的新建议时会返回上一次保存的建议并说明原因。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reads the current-action AI suggestions from the Schedule Board in Automation Commands, ordered from most to least urgent. It generates suggestions from the Calendar events in the past seven days through the next seven days and the current time; it does not change Calendar. If new advice is unavailable, it returns the last saved advice and explains why."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "读取“自动化指令”日程看板里由 AI 给出的当下行动建议，按最该先做的顺序返回。它会根据系统日历中过去七天到未来七天的日程和当前时刻生成建议；不会修改日历。没有可用的新建议时会返回上一次保存的建议并说明原因。"
+          }
+        }
+      }
+    },
+    "现在该做什么": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "what should I do now"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "现在该做什么"
+          }
+        }
+      }
+    },
+    "下一步": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "next step"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "下一步"
+          }
+        }
+      }
+    },
+    "计划": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "plan"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "计划"
+          }
+        }
+      }
+    },
+    "advice": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "advice"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "advice"
+          }
+        }
+      }
+    },
+    "what should I do": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "what should I do"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "what should I do"
+          }
+        }
+      }
+    },
+    "以下是最新一次保存的建议（%@）：\n%@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Here is the most recently saved advice (%@):\n%@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "以下是最新一次保存的建议（%@）：\n%@"
+          }
+        }
+      }
+    },
+    "以下是最新一次保存的建议：\n%@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Here is the most recently saved advice:\n%@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "以下是最新一次保存的建议：\n%@"
+          }
+        }
+      }
+    },
+    "现在的行动建议：\n%@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Current action advice:\n%@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "现在的行动建议：\n%@"
+          }
+        }
+      }
+    },
+    "还没有当下建议。请打开“自动化指令”的日程看板后再试。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "There is no current advice yet. Open the Schedule Board in Automation Commands and try again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "还没有当下建议。请打开“自动化指令”的日程看板后再试。"
+          }
+        }
+      }
+    },
+    "当下建议": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Current Advice"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当下建议"
+          }
+        }
+      }
+    },
+    "没有开始运行。请打开“自动化指令”查看具体原因。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nothing started. Open Automation Commands to see the details."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有开始运行。请打开“自动化指令”查看具体原因。"
+          }
+        }
+      }
+    },
+    "这个自动化还不能通过 Siri 运行。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This automation can't run through Siri yet."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这个自动化还不能通过 Siri 运行。"
+          }
+        }
+      }
+    },
+    "已有自动化正在运行。请等它结束，或先在“自动化指令”里停止。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "An automation is already running. Wait for it to finish, or stop it in Automation Commands first."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已有自动化正在运行。请等它结束，或先在“自动化指令”里停止。"
+          }
+        }
+      }
+    },
+    "这个自动化正在安装或卸载，请稍后再试。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This automation is being installed or removed. Try again in a moment."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这个自动化正在安装或卸载，请稍后再试。"
+          }
+        }
+      }
+    },
+    "这个自动化还没有安装。请先在“自动化指令”的“自动化中心”里添加它。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This automation isn't installed. Add it in Automation Center in Automation Commands first."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这个自动化还没有安装。请先在“自动化指令”的“自动化中心”里添加它。"
+          }
+        }
+      }
+    },
+    "请先在“自动化指令”的“设置 → AI”里配置 DeepSeek API Key。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Set up a DeepSeek API key in Automation Commands under Settings → AI first."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请先在“自动化指令”的“设置 → AI”里配置 DeepSeek API Key。"
+          }
+        }
+      }
+    },
+    "无法读取系统日历，请先允许“自动化指令”访问日历。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn't read Calendar. Allow Automation Commands to access Calendar first."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法读取系统日历，请先允许“自动化指令”访问日历。"
+          }
+        }
+      }
+    },
+    "启动“自动化指令”里已经安装的一个自动化。所选自动化会按用户保存的设置在本机打开 Safari、播放课程视频，或读取聊天记录、课表并写入系统日历；具体做什么由参数里选中的自动化及其“用途”决定。同一时间只能运行一个自动化，已有任务时会说明原因。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Starts an installed automation in Automation Commands. Depending on the selected automation and its purpose, it opens Safari and plays course videos, or reads chat history and timetables and writes events into Calendar, using the settings the user saved. Only one automation can run at a time; if another is already running, it explains why."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "启动“自动化指令”里已经安装的一个自动化。所选自动化会按用户保存的设置在本机打开 Safari、播放课程视频，或读取聊天记录、课表并写入系统日历；具体做什么由参数里选中的自动化及其“用途”决定。同一时间只能运行一个自动化，已有任务时会说明原因。"
+          }
+        }
+      }
+    },
+    "还没完成": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Not Yet"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "还没完成"
+          }
+        }
+      }
+    },
+    "截止时间到了": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Deadline reached"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "截止时间到了"
+          }
+        }
+      }
+    },
+    "「%@」完成了吗？": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Have you finished “%@”?"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "「%@」完成了吗？"
+          }
+        }
+      }
+    },
+    "没有需要标记的 DDL 任务。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No DDL tasks need to be marked."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有需要标记的 DDL 任务。"
+          }
+        }
+      }
+    },
+    "已清理日程备注中的旧格式元数据。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Removed legacy metadata from calendar notes."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已清理日程备注中的旧格式元数据。"
+          }
+        }
+      }
+    },
+    "清理日程备注失败：%@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Failed to clean calendar notes: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "清理日程备注失败：%@"
+          }
+        }
+      }
+    },
+    "逾期处理": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Overdue Tasks"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "逾期处理"
+          }
+        }
+      }
+    },
+    "待处理 %lld": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pending %lld"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "待处理 %lld"
+          }
+        }
+      }
+    },
+    "完成逾期处理": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Complete Overdue Tasks"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "完成逾期处理"
+          }
+        }
+      }
+    },
+    "完成选中的逾期日程": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Complete Selected Overdue Schedules"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "完成选中的逾期日程"
+          }
+        }
+      }
+    },
+    "课程平台": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Course Platforms"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "课程平台"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

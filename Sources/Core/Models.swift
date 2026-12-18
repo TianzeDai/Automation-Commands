@@ -52,6 +52,32 @@ struct SidebarAutomation: Identifiable {
         case .package(let package): return "package:" + package.id
         }
     }
+
+    var builtinID: String? {
+        if case .builtin(let id) = kind { return id }
+        return nil
+    }
+}
+
+/// 侧栏「所有自动化」里的顶层项：单个自动化，或“课程平台”收纳组。
+/// 课程平台组在视觉和拖拽排序上都作为一个整体，内部的慕课/雨课堂仍是普通 SidebarAutomation。
+enum SidebarTopLevelAutomation: Identifiable {
+    case single(SidebarAutomation)
+    case coursePlatforms([SidebarAutomation])
+
+    var id: String {
+        switch self {
+        case .single(let entry): return entry.id
+        case .coursePlatforms: return "group:coursePlatforms"
+        }
+    }
+
+    var automations: [SidebarAutomation] {
+        switch self {
+        case .single(let entry): return [entry]
+        case .coursePlatforms(let entries): return entries
+        }
+    }
 }
 
 struct Course: Identifiable, Hashable, Codable {

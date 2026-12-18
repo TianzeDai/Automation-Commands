@@ -172,8 +172,8 @@ class ClockCourseTest(unittest.TestCase):
         original_events = course_importer.calendar_events
         original_create = course_importer.create_event
         course_importer.calendar_events = lambda start, end: []
-        course_importer.create_event = lambda summary, start, end, location, notes, alarms: created.append(
-            (summary, start, end, location, notes)) or 'uid'
+        course_importer.create_event = lambda summary, start, end, location, notes, alarms, url='': created.append(
+            (summary, start, end, location, notes, url)) or 'uid'
         try:
             courses = [{'name': '大学英语', 'teacher': '李老师', 'location': '二教202',
                         'weekday': 3, 'periods': None, 'start_time': '08:00',
@@ -186,7 +186,8 @@ class ClockCourseTest(unittest.TestCase):
         self.assertEqual((added, skipped), (1, 0))
         self.assertEqual(created[0][0], '大学英语（08:00-09:40）')
         self.assertEqual(created[0][1], dt.datetime(2026, 9, 2, 8, 0))
-        self.assertIn('08:00-09:40', created[0][4])
+        self.assertEqual(created[0][4], '')
+        self.assertEqual(created[0][5], course_importer.COURSE_URL)
 
 
 class PageImportFlowTest(unittest.TestCase):

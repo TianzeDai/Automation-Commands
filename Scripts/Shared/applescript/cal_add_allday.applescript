@@ -24,6 +24,9 @@ on run argv
 	tell application "Calendar"
 		tell calendar calName
 			set ev to make new event at end of events with properties {summary:summ, start date:sd, end date:ed, allday event:true, location:loc, description:notes}
+			if (count of argv) ≥ 7 then
+				if item 7 of argv is not "" then set url of ev to item 7 of argv
+			end if
 			return uid of ev
 		end tell
 	end tell

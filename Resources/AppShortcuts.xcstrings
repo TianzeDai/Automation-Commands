@@ -1,0 +1,70 @@
+{
+  "sourceLanguage" : "zh-Hans",
+  "strings" : {
+    "在${applicationName}中运行${automation}" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Run ${automation} in ${applicationName}"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在${applicationName}中运行${automation}"
+          }
+        }
+      }
+    },
+    "用${applicationName}运行${automation}" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Use ${applicationName} to run ${automation}"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "用${applicationName}运行${automation}"
+          }
+        }
+      }
+    },
+    "问问${applicationName}现在该做什么" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ask ${applicationName} what I should do now"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "问问${applicationName}现在该做什么"
+          }
+        }
+      }
+    },
+    "看看${applicationName}的当下建议" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "See ${applicationName}'s current advice"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "看看${applicationName}的当下建议"
+          }
+        }
+      }
+    }
+  },
+  "version" : "1.0"
+}

@@ -28,6 +28,9 @@ on run argv
 					make new display alarm at end of display alarms of ev with properties {trigger date:my makeDate(item i of argv)}
 				end if
 			end repeat
+			if (count of argv) ≥ 10 then
+				if item 10 of argv is not "" then set url of ev to item 10 of argv
+			end if
 			return uid of ev
 		end tell
 	end tell

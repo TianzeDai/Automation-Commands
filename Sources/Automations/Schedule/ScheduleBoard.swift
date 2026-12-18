@@ -104,7 +104,7 @@ private func nextUpDisplayEntries(model: AppModel, query: String) -> [ScheduleEn
     scheduleNextUpEntries(from: model.scheduleBoardEntries, query: query)
 }
 
-/// 「完结标记」的 DDL：所有未来已知的 DDL（截止时间还没过的才列出）。
+/// 「完结标记」主卡片只列未来 DDL；日历里已标成「⚠️ 已逾期」的不再混进来。
 @MainActor
 private func completionMarkEntries(model: AppModel, query: String) -> [ScheduleEntry] {
     let now = Date()
@@ -112,6 +112,27 @@ private func completionMarkEntries(model: AppModel, query: String) -> [ScheduleE
         guard item.isDeadlineSchedule,
               let deadline = item.endDate ?? item.startDate,
               deadline >= now,
+              !item.isCalendarOverdueMarked,
+              scheduleReportMatches(item, query: query) else { return false }
+        return true
+    }.sorted { lhs, rhs in
+        let l = lhs.endDate ?? lhs.startDate ?? .distantFuture
+        let r = rhs.endDate ?? rhs.startDate ?? .distantFuture
+        if l == r { return lhs.title.localizedStandardCompare(rhs.title) == .orderedAscending }
+        return l < r
+    }
+}
+
+/// 「逾期处理」卡片只收系统日历中已标成「⚠️ 已逾期｜…」的 DDL。
+/// 勾选只在本地暂存，点工具栏的完成键后才写入完成标记；
+/// 写入后该条从卡片消失，日历标题同步改成「✅ 已完成｜…」。
+@MainActor
+private func overdueMarkEntries(model: AppModel, query: String) -> [ScheduleEntry] {
+    return model.scheduleBoardEntries.filter { item in
+        guard item.isCalendarOverdueMarked,
+              item.isDeadlineSchedule,
+              !model.isScheduleCompleted(item),
+              !model.isOverdueCompletionSubmitting(item),
               scheduleReportMatches(item, query: query) else { return false }
         return true
     }.sorted { lhs, rhs in
@@ -145,10 +166,18 @@ struct ScheduleReportMiddle: View {
         completionMarkEntries(model: model, query: query)
     }
 
+    private var overdueEntries: [ScheduleEntry] {
+        overdueMarkEntries(model: model, query: query)
+    }
+
+    private var completionSummaryEntries: [ScheduleEntry] {
+        completionEntries + overdueEntries
+    }
+
     private var completionValue: String? {
-        guard !completionEntries.isEmpty else { return nil }
-        let completed = completionEntries.filter { model.isScheduleCompleted($0) }.count
-        return "\(completed)/\(completionEntries.count)"
+        guard !completionSummaryEntries.isEmpty else { return nil }
+        let completed = completionSummaryEntries.filter { model.isScheduleCompleted($0) }.count
+        return "\(completed)/\(completionSummaryEntries.count)"
     }
 
     private var pending: [ScheduleEntry] {
@@ -224,6 +253,10 @@ struct ScheduleReportContent: View {
         completionMarkEntries(model: model, query: query)
     }
 
+    private var overdueEntries: [ScheduleEntry] {
+        overdueMarkEntries(model: model, query: query)
+    }
+
     private var pending: [ScheduleEntry] {
         (model.scheduleReport?.pending ?? []).filter(matches)
     }
@@ -294,12 +327,17 @@ struct ScheduleReportContent: View {
                         ForEach(voluntary) { item in VoluntaryScheduleInlineRow(item: item) }
                     }
                 case "completed":
-                    if completionEntries.isEmpty {
+                    if completionEntries.isEmpty && overdueEntries.isEmpty {
                         ContentUnavailableView("没有完结标记", systemImage: "checkmark.seal",
-                                               description: Text("未来没有已知的 DDL 任务。"))
+                                               description: Text("没有需要标记的 DDL 任务。"))
                             .frame(maxWidth: .infinity, minHeight: 180)
                     } else {
-                        CompletionMarksCard(entries: completionEntries)
+                        if !completionEntries.isEmpty {
+                            CompletionMarksCard(entries: completionEntries)
+                        }
+                        if !overdueEntries.isEmpty {
+                            OverdueHandlingCard(entries: overdueEntries)
+                        }
                     }
                 case "run":
                     if let report = model.scheduleReport {
@@ -399,13 +437,18 @@ struct ScheduleDetailCard<Accessory: View, Content: View>: View {
     }
 }
 
-/// 「完结标记」右栏：一条未来 DDL 一行，用 macOS 原生复选框保存完成状态。
+/// 「完结标记」右栏主卡片：只显示未来的 DDL，用 macOS 原生复选框保存完成状态。
 struct CompletionMarksCard: View {
     @EnvironmentObject private var model: AppModel
     let entries: [ScheduleEntry]
 
     private var completedCount: Int {
         entries.filter { model.isScheduleCompleted($0) }.count
+    }
+
+    private func completionBinding(for item: ScheduleEntry) -> Binding<Bool> {
+        Binding(get: { model.isScheduleCompleted(item) },
+                set: { model.setScheduleCompleted(item, $0) })
     }
 
     var body: some View {
@@ -417,7 +460,7 @@ struct CompletionMarksCard: View {
         } content: {
             VStack(alignment: .leading, spacing: 0) {
                 ForEach(Array(entries.enumerated()), id: \.element.scheduleKey) { index, item in
-                    CompletionDDLRow(item: item)
+                    DDLSelectionRow(item: item, isOn: completionBinding(for: item))
                     if index < entries.count - 1 {
                         Divider()
                     }
@@ -427,18 +470,48 @@ struct CompletionMarksCard: View {
     }
 }
 
-private struct CompletionDDLRow: View {
+/// 「逾期处理」右栏卡片：只列日历中已标为「⚠️ 已逾期」的 DDL。
+/// 勾选只暂存，点工具栏原生的完成键后才会真正写入完成标记。
+struct OverdueHandlingCard: View {
     @EnvironmentObject private var model: AppModel
-    let item: ScheduleEntry
+    let entries: [ScheduleEntry]
 
-    private var completion: Binding<Bool> {
-        Binding(get: { model.isScheduleCompleted(item) },
-                set: { model.setScheduleCompleted(item, $0) })
+    private var pendingCount: Int {
+        entries.filter { !model.isScheduleCompleted($0) }.count
+    }
+
+    private func selectionBinding(for item: ScheduleEntry) -> Binding<Bool> {
+        Binding(get: { model.isOverdueCompletionSelected(item) },
+                set: { model.setOverdueCompletionSelected(item, $0) })
     }
 
     var body: some View {
+        ScheduleDetailCard(icon: "clock.badge.exclamationmark",
+                           title: String(localized: "逾期处理"),
+                           tint: ScheduleBoardTheme.completed) {
+            SchedulePaneBadge(text: String(format: String(localized: "待处理 %lld"), pendingCount))
+        } content: {
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(Array(entries.enumerated()), id: \.element.scheduleKey) { index, item in
+                    DDLSelectionRow(item: item, isOn: selectionBinding(for: item))
+                    if index < entries.count - 1 {
+                        Divider()
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// 完结标记和逾期处理共用的原生复选框行。
+/// 只显示竖线后的具体内容，不再把「⚠️ 已逾期｜」这类日历标记画到卡片里。
+private struct DDLSelectionRow: View {
+    let item: ScheduleEntry
+    @Binding var isOn: Bool
+
+    var body: some View {
         HStack(alignment: .top, spacing: 12) {
-            Toggle(isOn: completion) {
+            Toggle(isOn: $isOn) {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(item.deadlineDisplayTitle)
                         .font(.glassCardTitle)

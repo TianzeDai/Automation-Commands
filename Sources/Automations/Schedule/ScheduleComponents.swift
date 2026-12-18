@@ -271,11 +271,53 @@ struct VoluntaryScheduleInlineRow: View {
     }
 }
 
-struct ScheduleReportSearchModifier: ViewModifier {
+/// 日程看板的工具栏搜索框。用原生 `NSSearchField` 放在独立工具栏项里，
+/// 这样「完成逾期处理」按钮可以紧跟其右；`NSSearchField` 的外观仍由系统绘制。
+struct ScheduleReportSearchField: NSViewRepresentable {
     @Binding var text: String
 
-    func body(content: Content) -> some View {
-        content.searchable(text: $text, placement: .toolbar, prompt: "搜索")
+    final class Coordinator: NSObject, NSSearchFieldDelegate {
+        var parent: ScheduleReportSearchField
+
+        init(_ parent: ScheduleReportSearchField) {
+            self.parent = parent
+        }
+
+        @objc func changed(_ sender: NSSearchField) {
+            parent.text = sender.stringValue
+        }
+
+        func controlTextDidChange(_ notification: Notification) {
+            guard let field = notification.object as? NSSearchField else { return }
+            parent.text = field.stringValue
+        }
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(self)
+    }
+
+    func makeNSView(context: Context) -> NSSearchField {
+        let field = NSSearchField()
+        field.placeholderString = String(localized: "搜索")
+        field.controlSize = .large
+        field.font = .systemFont(ofSize: NSFont.systemFontSize)
+        field.sendsSearchStringImmediately = true
+        field.sendsWholeSearchString = false
+        field.delegate = context.coordinator
+        field.target = context.coordinator
+        field.action = #selector(Coordinator.changed(_:))
+        field.setAccessibilityLabel(String(localized: "搜索"))
+        field.translatesAutoresizingMaskIntoConstraints = false
+        field.widthAnchor.constraint(equalToConstant: 260).isActive = true
+        return field
+    }
+
+    func updateNSView(_ nsView: NSSearchField, context: Context) {
+        context.coordinator.parent = self
+        if nsView.stringValue != text {
+            nsView.stringValue = text
+        }
     }
 }
 

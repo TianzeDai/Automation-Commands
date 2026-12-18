@@ -21,6 +21,8 @@ struct RootView: View {
     @StateObject private var sidebarRecorder = SplitWidthRecorder()
     /// 「所有自动化」分组的展开状态；收起/展开交给系统 Section 自己处理。
     @State private var automationsExpanded = true
+    /// 「课程平台」收纳组的展开状态；用 SwiftUI 原生 DisclosureGroup 管理。
+    @State private var coursePlatformsExpanded = false
     var body: some View {
         // 全部是原生 `NavigationSplitView`：
         // 日程看板是 sidebar + content + detail 三列；
@@ -82,8 +84,19 @@ struct RootView: View {
             // 时出现，点它收起/展开），行不缩进，和其它分组对齐。
             // 行顺序由用户拖动决定，冷启动也从这个顺序里取第一个自动化。
             Section(isExpanded: $automationsExpanded) {
-                ForEach(model.sidebarAutomations) { entry in
-                    sidebarRow(entry)
+                ForEach(model.sidebarTopLevelAutomations) { item in
+                    switch item {
+                    case .single(let entry):
+                        sidebarRow(entry)
+                    case .coursePlatforms(let entries):
+                        DisclosureGroup(isExpanded: $coursePlatformsExpanded) {
+                            ForEach(entries) { entry in
+                                sidebarRow(entry)
+                            }
+                        } label: {
+                            Label("课程平台", systemImage: "graduationcap.fill")
+                        }
+                    }
                 }
                 .onMove { source, destination in
                     model.moveSidebarAutomations(fromOffsets: source, toOffset: destination)
@@ -119,6 +132,12 @@ struct RootView: View {
         .navigationSplitViewColumnWidth(min: 210,
                                         ideal: CGFloat(min(max(sidebarIdeal, 210), 320)),
                                         max: 320)
+        .onAppear {
+            if case .site = model.selection { coursePlatformsExpanded = true }
+        }
+        .onChange(of: model.selection) { _, selection in
+            if case .site = selection { coursePlatformsExpanded = true }
+        }
     }
 
     /// 「所有自动化」分组里的行：已安装的内置自动化 + 已添加的外部自动化包。
@@ -184,8 +203,25 @@ struct RootView: View {
             }
         }
         .rightPageTopPadding()
-        .toolbar { ToolbarSpacer(.flexible) }
-        .modifier(ScheduleReportSearchModifier(text: $model.searchText))
+        .toolbar {
+            ToolbarSpacer(.flexible)
+            ToolbarItem(placement: .primaryAction) {
+                ScheduleReportSearchField(text: $model.searchText)
+            }
+            // 完成键放在搜索框右侧，只有勾选了逾期条目才出现。
+            if model.hasPendingOverdueCompletions {
+                ToolbarSpacer(.fixed)
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        model.commitPendingOverdueCompletions()
+                    } label: {
+                        Label("完成逾期处理", systemImage: "checkmark")
+                            .labelStyle(.iconOnly)
+                    }
+                    .help("完成选中的逾期日程")
+                }
+            }
+        }
         .task {
             model.refreshScheduleBoard()
         }

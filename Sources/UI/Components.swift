@@ -179,6 +179,68 @@ struct NativePopupPicker<Option: Hashable>: NSViewRepresentable {
     }
 }
 
+/// 原生 NSDatePicker 的步进按钮在 macOS 27 里由内部 SwiftUI 图层绘制，
+/// 即使关闭 bordered / background，箭头背后仍会带一块半透明底板。
+/// 这里保留原生控件、原生箭头和原生点击行为，只清掉内部步进器的背景图层。
+/// 该图层在窗口激活或 SwiftUI 重绘时可能被重新创建，所以定时清一次。
+private final class BackgroundlessStepperDatePicker: NSDatePicker {
+    private var cleanupTimer: Timer?
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil {
+            stopCleanup()
+        } else {
+            startCleanup()
+        }
+    }
+
+    override func layout() {
+        super.layout()
+        clearStepperBackgrounds()
+    }
+
+    deinit {
+        cleanupTimer?.invalidate()
+    }
+
+    private func startCleanup() {
+        clearStepperBackgrounds()
+        guard cleanupTimer == nil else { return }
+        let timer = Timer(timeInterval: 0.15, repeats: true) { [weak self] _ in
+            self?.clearStepperBackgrounds()
+        }
+        timer.tolerance = 0.05
+        RunLoop.main.add(timer, forMode: .common)
+        cleanupTimer = timer
+    }
+
+    private func stopCleanup() {
+        cleanupTimer?.invalidate()
+        cleanupTimer = nil
+    }
+
+    private func clearStepperBackgrounds() {
+        for view in subviews where String(describing: type(of: view)).contains("Stepper") {
+            if let layer = view.layer { clearBackgrounds(in: layer) }
+            for child in view.subviews {
+                if let layer = child.layer { clearBackgrounds(in: layer) }
+            }
+        }
+    }
+
+    private func clearBackgrounds(in layer: CALayer) {
+        if layer.backgroundColor != nil {
+            layer.backgroundColor = nil
+        }
+        for sublayer in layer.sublayers ?? [] {
+            clearBackgrounds(in: sublayer)
+        }
+    }
+}
+
+/// 自动化配置页的时间调整框。仍使用系统 NSDatePicker 的原生文本与原生步进箭头；
+/// 外层玻璃胶囊由 CardControlBox 提供，箭头背后不保留系统步进器的矩形底板。
 struct NativeTimeField: NSViewRepresentable {
     @Environment(\.colorScheme) private var colorScheme
     @Binding var date: Date
@@ -186,11 +248,14 @@ struct NativeTimeField: NSViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
     func makeNSView(context: Context) -> NSDatePicker {
-        let picker = NSDatePicker()
+        let picker = BackgroundlessStepperDatePicker()
         picker.datePickerStyle = .textFieldAndStepper
         picker.datePickerElements = [.hourMinute]
         picker.controlSize = .large
         picker.isBezeled = false
+        picker.isBordered = false
+        picker.drawsBackground = false
+        picker.backgroundColor = .clear
         picker.appearance = NSAppearance(named: colorScheme == .dark ? .darkAqua : .aqua)
         picker.dateValue = date
         picker.target = context.coordinator
@@ -207,7 +272,6 @@ struct NativeTimeField: NSViewRepresentable {
     final class Coordinator: NSObject {
         var parent: NativeTimeField
         init(_ parent: NativeTimeField) { self.parent = parent }
-
         @objc func changed(_ sender: NSDatePicker) {
             parent.date = sender.dateValue
         }
@@ -771,9 +835,12 @@ enum SymbolOptics {
     ///   check badge at its lower-left.
     /// - clock…circlepath: center the clock face / hand pivot, not the thin
     ///   arrow that wraps around the left side.
+    /// - clock…exclamationmark: center the clock face, not the alert badge at
+    ///   its lower-right.
     private static let fineCenterNudges: [String: CGSize] = [
         "person.crop.circle.badge.checkmark": CGSize(width: 0.0544, height: 0.0391),
-        "clock.arrow.circlepath": CGSize(width: 0.0194, height: -0.0699)
+        "clock.arrow.circlepath": CGSize(width: 0.0194, height: -0.0699),
+        "clock.badge.exclamationmark": CGSize(width: 0.1387, height: 0.0757)
     ]
 
     /// The exam icon is the visual-size reference for the right pane.

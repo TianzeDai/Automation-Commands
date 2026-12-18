@@ -17,12 +17,22 @@ APPVIS_SRC="$ROOT/Tools/AppVisibility.swift"
 WINMOVE_SRC="$ROOT/Tools/WindowMove.swift"
 WINCAP_SRC="$ROOT/Tools/WindowCapture.swift"
 WIDGET_SRC="$ROOT/Widget/AdviceWidget.swift"
+WIDGET_SUPPORT_SRC="$ROOT/Sources/Core/AIAdviceWidgetSupport.swift"
 WIDGET_ENTITLEMENTS="$ROOT/Packaging/AdviceWidget.entitlements"
+SWIFTC="$(xcrun --find swiftc)"
+TOOLCHAIN_DIR="$(cd "$(dirname "$SWIFTC")/../.." && pwd)"
+SDK_ROOT="$(xcrun --sdk macosx --show-sdk-path)"
+XCODE_PRODUCT_BUILD_VERSION="$(xcodebuild -version 2>/dev/null | sed -n 's/^Build version //p')"
+CONST_PROTOCOLS="$BUILD/appintents-const-protocols.json"
+CONST_VALUES="$BUILD/AutomatedCommands.swiftconstvalues"
+SIRI_METADATA_TOOL="$TOOLCHAIN_DIR/usr/bin/appintentsmetadataprocessor"
 for f in "$ENGINE_SRC" "$BRIDGE" "$YJS" "$MJS" \
          "$ROOT/Scripts/Engine/embed_controllers.py" \
          "$ROOT/Scripts/Engine/discussion_agent.py" \
          "$ROOT/Scripts/Shared/ai_usage.py" "$BGCLICK_SRC" "$APPVIS_SRC" "$WINMOVE_SRC" "$WINCAP_SRC" \
-         "$WIDGET_SRC" "$WIDGET_ENTITLEMENTS"; do
+         "$WIDGET_SRC" "$WIDGET_SUPPORT_SRC" "$WIDGET_ENTITLEMENTS" \
+         "$TOOLCHAIN_DIR/usr/share/swift/SwiftConstantValues/AppIntents.json" \
+         "$SIRI_METADATA_TOOL"; do
   [[ -f "$f" ]] || { echo "缺少文件：$f" >&2; exit 1; }
 done
 (( ${#SWIFT_SOURCES[@]} > 0 )) || { echo "Sources/ 下没有 Swift 文件" >&2; exit 1; }
@@ -33,6 +43,16 @@ case "$BUILD" in
   *) echo "拒绝删除不安全的路径：$BUILD" >&2; exit 1 ;;
 esac
 mkdir -p "$BUILD"
+
+# Swift 编译器的常量提取只接受一个纯字符串数组；Xcode 自己在工具链里
+# 保存的 AppIntents.json 是 {"version":..., "constValueProtocols":[...]}。
+python3 - "$TOOLCHAIN_DIR/usr/share/swift/SwiftConstantValues/AppIntents.json" "$CONST_PROTOCOLS" <<'PY'
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as source:
+    data = json.load(source)
+with open(sys.argv[2], "w", encoding="utf-8") as target:
+    json.dump(data["constValueProtocols"], target, ensure_ascii=False)
+PY
 
 # ---------- 后台引擎（AppleScript，控制 Safari） ----------
 ENGINE_TMP="$BUILD/.engine.applescript"
@@ -59,7 +79,7 @@ epb CFBundleIconFile string AppIcon
 /usr/libexec/PlistBuddy -c "Delete :CFBundleIconName" "$EPLIST" >/dev/null 2>&1 || true
 /usr/libexec/PlistBuddy -c "Add :LSUIElement bool true" "$EPLIST" 2>/dev/null \
   || /usr/libexec/PlistBuddy -c "Set :LSUIElement true" "$EPLIST"
-epb CFBundleShortVersionString string 2.3.6
+epb CFBundleShortVersionString string 2.3.7
 xattr -cr "$ENGINE_APP"
 codesign --force --deep --sign - "$ENGINE_APP" >/dev/null 2>&1 || true
 
@@ -78,6 +98,11 @@ XCSTRINGSTOOL="$DEV/usr/bin/xcstringstool"
 }
 LOC_TMP="$BUILD/.loc"
 "$XCSTRINGSTOOL" compile "$ROOT/Resources/Localizable.xcstrings" --output-directory "$LOC_TMP"
+# App Shortcut 的语音短语必须放在 AppShortcuts 这张独立的表里，
+# 放在主 Localizable 表里 Siri 不会识别。没有该文件时仍可构建旧资源。
+if [[ -f "$ROOT/Resources/AppShortcuts.xcstrings" ]]; then
+  "$XCSTRINGSTOOL" compile "$ROOT/Resources/AppShortcuts.xcstrings" --output-directory "$LOC_TMP"
+fi
 for lproj in "$LOC_TMP"/*.lproj; do
   lang="$(basename "$lproj")"
   mkdir -p "$UI_APP/Contents/Resources/$lang"
@@ -101,8 +126,45 @@ cp -R "$ROOT/Scripts/Shared/applescript" "$UI_APP/Contents/Resources/applescript
 cp -R "$ROOT/Scripts/Controllers" "$UI_APP/Contents/Resources/controllers"
 
 swiftc -O -whole-module-optimization -parse-as-library \
+  -module-name AutomatedCommands \
   -framework SwiftUI -framework AppKit -framework Security -framework UserNotifications -framework WebKit -framework EventKit \
+  -framework AppIntents \
+  -Xfrontend -const-gather-protocols-file -Xfrontend "$CONST_PROTOCOLS" \
+  -emit-const-values-path "$CONST_VALUES" \
   -o "$UI_APP/Contents/MacOS/自动化指令" "${SWIFT_SOURCES[@]}"
+
+# ---------- Siri / App Intents 元数据 ----------
+# Siri 和“快捷指令”不读源码，只读 App 包里的 Metadata.appintents。Xcode 会自动
+# 运行这一步；本工程用 swiftc 手工构建，所以这里用同一条工具链生成同样的元数据，
+# 包含工具标题、说明、实体查询、App Shortcut 短语和本地化键。
+SOURCE_LIST="$BUILD/appintents-source-files.txt"
+CONST_LIST="$BUILD/appintents-const-values.txt"
+METADATA_OUT="$BUILD/appintents-metadata"
+printf '%s\n' "${SWIFT_SOURCES[@]}" > "$SOURCE_LIST"
+printf '%s\n' "$CONST_VALUES" > "$CONST_LIST"
+rm -rf "$METADATA_OUT"
+"$SIRI_METADATA_TOOL" \
+  --output "$METADATA_OUT" \
+  --toolchain-dir "$TOOLCHAIN_DIR" \
+  --module-name AutomatedCommands \
+  --sdk-root "$SDK_ROOT" \
+  --xcode-version "$XCODE_PRODUCT_BUILD_VERSION" \
+  --platform-family macOS \
+  --deployment-target 27.2 \
+  --target-triple arm64-apple-macos27.2 \
+  --source-file-list "$SOURCE_LIST" \
+  --swift-const-vals-list "$CONST_LIST" \
+  --binary-file "$UI_APP/Contents/MacOS/自动化指令" \
+  --bundle-identifier com.automationcommands.app \
+  --compile-time-extraction \
+  --deployment-aware-processing \
+  --no-app-shortcuts-localization
+[[ -f "$METADATA_OUT/Metadata.appintents/extract.actionsdata" ]] || {
+  echo "Siri 元数据生成失败：没有 extract.actionsdata" >&2
+  exit 1
+}
+rm -rf "$UI_APP/Contents/Resources/Metadata.appintents"
+ditto "$METADATA_OUT/Metadata.appintents" "$UI_APP/Contents/Resources/Metadata.appintents"
 
 IPLIST="$UI_APP/Contents/Info.plist"
 plutil -create xml1 "$IPLIST"
@@ -118,8 +180,8 @@ ipb CFBundleDisplayName string 自动化指令
 ipb CFBundleExecutable string 自动化指令
 ipb CFBundleIconFile string AppIcon
 ipb CFBundleIconName string AppIcon
-ipb CFBundleShortVersionString string 2.3.6
-ipb CFBundleVersion string 2612.17
+ipb CFBundleShortVersionString string 2.3.7
+ipb CFBundleVersion string 2612.18
 ipb CFBundleDevelopmentRegion string zh-Hans
 ipb LSMinimumSystemVersion string 27.2
 ipb NSHighResolutionCapable bool true
@@ -152,7 +214,7 @@ swiftc -O -whole-module-optimization -parse-as-library -application-extension \
   -framework SwiftUI -framework WidgetKit -framework AppKit \
   -Xlinker -e -Xlinker _NSExtensionMain \
   -o "$WIDGET_APP/Contents/MacOS/AdviceWidget" \
-  "$WIDGET_SRC" "$ROOT/Sources/Core/AIAdviceCache.swift"
+  "$WIDGET_SRC" "$ROOT/Sources/Core/AIAdviceCache.swift" "$WIDGET_SUPPORT_SRC"
 
 WPLIST="$WIDGET_APP/Contents/Info.plist"
 plutil -create xml1 "$WPLIST"
@@ -166,8 +228,8 @@ wpb CFBundleIdentifier string com.automationcommands.app.advice
 wpb CFBundleName string 自动化指令建议
 wpb CFBundleDisplayName string 自动化指令建议
 wpb CFBundleExecutable string AdviceWidget
-wpb CFBundleShortVersionString string 2.3.6
-wpb CFBundleVersion string 2612.17
+wpb CFBundleShortVersionString string 2.3.7
+wpb CFBundleVersion string 2612.18
 wpb CFBundleDevelopmentRegion string zh-Hans
 wpb LSMinimumSystemVersion string 27.2
 /usr/libexec/PlistBuddy -c "Add :CFBundleSupportedPlatforms array" "$WPLIST"

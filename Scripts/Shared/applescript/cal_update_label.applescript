@@ -8,6 +8,9 @@ on run argv
 			set ev to first event whose uid is theUid
 			set summary of ev to newSummary
 			set description of ev to newNotes
+			if (count of argv) ≥ 5 then
+				if item 5 of argv is not "" then set url of ev to item 5 of argv
+			end if
 			return uid of ev
 		end tell
 	end tell

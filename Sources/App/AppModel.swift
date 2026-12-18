@@ -12,6 +12,9 @@ import WidgetKit
 
 @MainActor
 final class AppModel: ObservableObject {
+    /// 唯一实例：SwiftUI 主窗口、菜单栏和 Siri App Intents 共用同一份运行状态。
+    static let shared = AppModel()
+
     static let scheduleCategoryConfigURL = URL(
         fileURLWithPath: AppPaths.dataDirectory + "/schedule_category_settings.json")
 
@@ -31,6 +34,8 @@ final class AppModel: ObservableObject {
     private var courseWindowStatePath: String?
     let scheduleProcessBox = AutomationProcessBox()
     let courseImportProcessBox = AutomationProcessBox()
+    private var noteCleanupProcess: Process?
+    private var notesCleanupRunning = false
 
     @Published var selection: Page? = .site(.mooc) {
         didSet {
@@ -103,8 +108,22 @@ final class AppModel: ObservableObject {
     /// 自动分析失败后，避免看板每分钟刷新时反复请求同一批日程。
     private var adviceFailedSignature: String?
     private var adviceFailedAt: Date?
-    /// 钥匙串拒绝/取消授权后不要反复弹系统密码框。
+    /// 没有配置 key 时避免反复自动尝试；钥匙串弹出授权框由后台读取控制。
     private var adviceKeyRetryAfter: Date?
+    /// 每个进程最多自动弹一次钥匙串授权框；之后只读内存缓存/静默读取。
+    private var didPromptForKeychainForAdvice = false
+    /// 已经写给桌面小组件的日程上下文指纹，避免每分钟重复写同一份快照。
+    private var widgetAdviceInputSignature: String?
+    /// 本次运行是否已经尝试把 API key 交给小组件，避免反复弹钥匙串授权。
+    private var widgetKeyHandoffAttempted = false
+    /// 等待一次建议生成的调用方（Siri 工具需要在本次 `perform` 里拿到结果）。
+    private var adviceCompletionWaiters: [(AIAdviceContent?, String?) -> Void] = []
+    /// 等待日历快照刷新完成的调用方；同一时间只读一次日历。
+    private var liveScheduleWaiters: [CheckedContinuation<Void, Never>] = []
+    /// 下一个截止时刻的精确检查定时器，以及当前已排期的通知签名。
+    private var deadlineCheckTimer: Timer?
+    private var deadlineNotificationSignature: String?
+    private var deadlineNotificationGeneration = 0
     @Published var scheduleRunning = false
     @Published var scheduleCancelled = false
     @Published var notificationsAuthorized: Bool?
@@ -288,8 +307,12 @@ final class AppModel: ObservableObject {
     @Published var completedScheduleKeys: Set<String> = [] {
         didSet { defaults.set(Array(completedScheduleKeys).sorted(), forKey: "native_completedScheduleKeys") }
     }
+    /// 「逾期处理」卡片里勾选、但尚未点工具栏完成键的条目。只在本次运行内暂存。
+    @Published var pendingOverdueCompletionKeys: Set<String> = []
+    /// 已提交给系统日历、正在等待标题写入结果的条目；处理期间先从卡片隐藏。
+    private var submittingOverdueCompletionKeys: Set<String> = []
     /// 避免启动同步和用户操作重复写同一个日历事件标题。
-    private var syncingCompletionTitles: Set<String> = []
+    private var syncingDDLTitles: Set<String> = []
     @Published var cardColors: [String: String] = [:] {
         didSet { defaults.set(cardColors, forKey: "native_cardColors") }
     }
@@ -492,11 +515,12 @@ final class AppModel: ObservableObject {
         // 旧版本留下的账号/密码只清理一次，不再每次启动都访问钥匙串。
         let needsLegacyKeychainCleanup = !defaults.bool(forKey: "native_legacyKeychainCleaned")
         DispatchQueue.global(qos: .utility).async { [weak self] in
-            let cookie = CourseImportSessionKeychain.read() ?? ""
+            // 启动是后台行为：读不到就静默处理，不弹钥匙串授权框。
+            let cookie = CourseImportSessionKeychain.readSilently() ?? ""
             if needsLegacyKeychainCleanup {
-                PlatformCredentialKeychain.delete("mooc")
-                PlatformCredentialKeychain.delete("yuketang")
-                CourseImportKeychain.delete()
+                PlatformCredentialKeychain.deleteSilently("mooc")
+                PlatformCredentialKeychain.deleteSilently("yuketang")
+                CourseImportKeychain.deleteSilently()
             }
             DispatchQueue.main.async {
                 guard let self else { return }
@@ -566,6 +590,36 @@ final class AppModel: ObservableObject {
         syncAutomationFiles()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
             self?.refreshStatus()
+            self?.refreshSiriAutomationShortcuts()
+            // 截止提醒需要在任何页面都保持最新，不能等用户打开日程看板。
+            self?.refreshScheduleBoardLive()
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) { [weak self] in
+            self?.handOffWidgetAPIKeyIfNeeded()
+        }
+    }
+
+    /// 桌面小组件要在 App 退出后自己更新，必须有一份小组件可读的 key。
+    /// 首次启用这段能力时，App 启动后主动做一次用户授权；授权一次后
+    /// 就由 `widget_api_key.txt` 长期接手，不再需要打开 App。
+    private func handOffWidgetAPIKeyIfNeeded() {
+        guard hasDeepSeekKey,
+              !widgetKeyHandoffAttempted,
+              AIAdviceCache.loadWidgetKey() == nil else { return }
+        widgetKeyHandoffAttempted = true
+        DispatchQueue.global(qos: .utility).async {
+            if KeychainStore.read() != nil {
+                DispatchQueue.main.async {
+                    WidgetCenter.shared.reloadTimelines(ofKind: AIAdviceCache.widgetKind)
+                }
+            }
+        }
+    }
+
+    /// 让 App Shortcut 里「运行 <自动化>」的动态选项与当前安装状态同步。
+    func refreshSiriAutomationShortcuts() {
+        if #available(macOS 27.3, *) {
+            SiriShortcutUpdater.refresh()
         }
     }
 
@@ -577,6 +631,7 @@ final class AppModel: ObservableObject {
         courseImportTimer?.invalidate()
         courseImportProgressTimer?.invalidate()
         scheduleLiveTimer?.invalidate()
+        deadlineCheckTimer?.invalidate()
         if let scheduleActivationObserver {
             NotificationCenter.default.removeObserver(scheduleActivationObserver)
         }
@@ -619,6 +674,32 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// 侧栏「所有自动化」实际渲染的顶层项：中国大学 MOOC 与长江雨课堂
+    /// 收进同一个可折叠的“课程平台”组，组的位置取两者在侧栏顺序中最早的一项。
+    var sidebarTopLevelAutomations: [SidebarTopLevelAutomation] {
+        let entries = sidebarAutomations
+        let platformEntries = entries.filter {
+            guard let id = $0.builtinID else { return false }
+            return id == "mooc" || id == "yuketang"
+        }
+        guard !platformEntries.isEmpty else {
+            return entries.map { .single($0) }
+        }
+        var result: [SidebarTopLevelAutomation] = []
+        var insertedPlatformGroup = false
+        for entry in entries {
+            guard let id = entry.builtinID, id == "mooc" || id == "yuketang" else {
+                result.append(.single(entry))
+                continue
+            }
+            if !insertedPlatformGroup {
+                result.append(.coursePlatforms(platformEntries))
+                insertedPlatformGroup = true
+            }
+        }
+        return result
+    }
+
     /// 菜单和监视器使用的内置自动化顺序。直接继承侧栏顺序，保证三处一致。
     var visibleAutomationOrder: [String] {
         sidebarAutomations.compactMap { entry -> String? in
@@ -659,11 +740,12 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// 拖动排序后写回侧栏顺序，并统一刷新所有页面的顺序来源。
+    /// 拖动排序后写回侧栏顺序；“课程平台”组作为整体移动，再展开回底层
+    /// 的扁平 sidebarOrder，菜单、监视器和设置页继续共用这份顺序。
     func moveSidebarAutomations(fromOffsets source: IndexSet, toOffset destination: Int) {
-        var entries = sidebarAutomations
-        entries.move(fromOffsets: source, toOffset: destination)
-        sidebarOrder = entries.map(\.id)
+        var items = sidebarTopLevelAutomations
+        items.move(fromOffsets: source, toOffset: destination)
+        sidebarOrder = items.flatMap(\.automations).map(\.id)
         normalizeAutomationOrder()
     }
 
@@ -711,6 +793,7 @@ final class AppModel: ObservableObject {
                 self.enabledAutomations.insert(id)
                 self.normalizeAutomationOrder()
                 self.normalizeSelection()
+                self.refreshSiriAutomationShortcuts()
             }
         }
     }
@@ -741,6 +824,7 @@ final class AppModel: ObservableObject {
                     self.selection = .automationCenter
                 }
                 self.normalizeSelection()
+                self.refreshSiriAutomationShortcuts()
             }
         }
     }
@@ -1416,13 +1500,17 @@ final class AppModel: ObservableObject {
     }
 
     func start(site explicitSite: Site? = nil) {
-        if selection == .schedule {
-            startScheduleExtraction(skipIdle: true)
-            return
-        }
-        if selection == .courseImport {
-            startCourseImport()
-            return
+        // 只有页面工具栏上的通用运行键按“当前页面”决定运行谁；
+        // 显式指定平台（监视器卡片、Siri）不能再被当前选中的页面带偏。
+        if explicitSite == nil {
+            if selection == .schedule {
+                startScheduleExtraction(skipIdle: true)
+                return
+            }
+            if selection == .courseImport {
+                startCourseImport()
+                return
+            }
         }
         guard !scheduleRunning else {
             alertMessage = String(localized: "日程提取正在运行，请等待完成。")
@@ -1439,11 +1527,9 @@ final class AppModel: ObservableObject {
             startDiscovery(for: site)
             return
         }
-        if aiDiscussion {
-            if site != .mooc {
-                alertMessage = String(localized: "AI 讨论目前只支持中国大学MOOC。")
-                return
-            }
+        // 「AI 讨论」是慕课卡片上的选项，只在运行慕课时生效；
+        // 显式运行雨课堂（尤其是从监视器或 Siri）不能被它拦住。
+        if aiDiscussion && site == .mooc {
             startDiscussion()
             return
         }
@@ -1482,6 +1568,121 @@ final class AppModel: ObservableObject {
         AutomationNotifier.shared.begin(name: String(format: String(localized: "%@ 自动化"), site.title), body: String(format: String(localized: "正在执行%@自动化并自动操作电脑。"), site.title))
         send("start", items: items)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) { [weak self] in self?.refreshStatus() }
+    }
+
+    // MARK: - Siri 工具入口
+
+    /// Siri 只能运行已经安装、且确实有脚本的内置自动化。
+    /// 返回 nil 表示启动请求已发出；否则返回给 Siri 的可读原因。
+    /// 这里不弹任何应用内对话框或钥匙串授权框，后台调用不会抢前台。
+    @discardableResult
+    func startAutomationForSiri(_ id: String) -> String? {
+        guard ["mooc", "yuketang", "schedule", "courseImport"].contains(id) else {
+            return String(localized: "这个自动化还不能通过 Siri 运行。")
+        }
+        guard installedAutomations.contains(id), AutomationInstallStore.isBuiltinInstalled(id) else {
+            return String(localized: "这个自动化还没有安装。请先在“自动化指令”的“自动化中心”里添加它。")
+        }
+        guard !automationBusyIDs.contains(id) else {
+            return String(localized: "这个自动化正在安装或卸载，请稍后再试。")
+        }
+        guard !isBusy else {
+            return String(localized: "已有自动化正在运行。请等它结束，或先在“自动化指令”里停止。")
+        }
+        switch id {
+        case "mooc", "yuketang":
+            let site: Site = id == "mooc" ? .mooc : .yuketang
+            let discovering = site == .mooc ? moocDiscover : yktDiscover
+            if !discovering {
+                if site == .mooc && aiDiscussion {
+                    guard siriHasDeepSeekKey() else { return siriMissingKeyMessage }
+                }
+                guard let course = course(for: site) else {
+                    return site == .mooc
+                        ? String(localized: "请先选择中国大学MOOC课程。")
+                        : String(localized: "请先选择课程。")
+                }
+                guard let url = URL(string: course.url),
+                      url.scheme == "http" || url.scheme == "https" else {
+                    return String(localized: "课程链接无效。")
+                }
+                if !(site == .mooc && aiDiscussion) {
+                    if site == .mooc && !moocVideo && !moocDoc {
+                        return String(localized: "至少选择一个自动任务：视频或文档。")
+                    }
+                    if site == .yuketang && !yktVideo {
+                        return String(localized: "长江雨课堂请先打开“自动播放视频”。")
+                    }
+                }
+            }
+            start(site: site)
+            return nil
+        case "schedule":
+            guard scheduleExtractChats || scheduleOrganizeRecords else {
+                return String(localized: "请至少选择一个步骤。")
+            }
+            if scheduleExtractChats {
+                guard AccessibilityPermission.trusted else {
+                    return String(localized: "聊天提取需要辅助功能权限。请在“系统设置 → 隐私与安全性 → 辅助功能”中勾选“自动化指令”，然后重新运行。")
+                }
+                guard !selectedChatApps.isEmpty else {
+                    return String(localized: "请至少选择一个要提取的聊天软件。")
+                }
+            }
+            guard siriHasDeepSeekKey() else { return siriMissingKeyMessage }
+            guard startScheduleExtraction(skipIdle: true) else {
+                return String(localized: "没有开始运行。请打开“自动化指令”查看具体原因。")
+            }
+            return nil
+        case "courseImport":
+            guard courseImportScheduleEnabled || courseImportExamEnabled else {
+                return String(localized: "请至少开启“录入课表”或“录入考试”。")
+            }
+            if courseImportUseAI {
+                guard siriHasDeepSeekKey() else { return siriMissingKeyMessage }
+                let configuredURL = courseImportURL.trimmingCharacters(in: .whitespacesAndNewlines)
+                let examURLString = courseImportExamURL.trimmingCharacters(in: .whitespacesAndNewlines)
+                let effectiveExamURL = examURLString.isEmpty ? configuredURL : examURLString
+                if courseImportScheduleEnabled {
+                    guard let url = URL(string: configuredURL),
+                          url.scheme == "http" || url.scheme == "https" else {
+                        return String(localized: "请先在设置里填写有效的课表页面网址。")
+                    }
+                }
+                if courseImportExamEnabled {
+                    guard let url = URL(string: effectiveExamURL),
+                          url.scheme == "http" || url.scheme == "https" else {
+                        return String(localized: "请先在设置里填写有效的考试页面网址。")
+                    }
+                }
+            }
+            guard PythonRuntime.script("course_importer.py", in: "CourseImport") != nil else {
+                return String(localized: "找不到课程录入脚本。")
+            }
+            startCourseImport()
+            guard courseImportRunning else {
+                return String(localized: "没有开始运行。请打开“自动化指令”查看具体原因。")
+            }
+            return nil
+        default:
+            return String(localized: "这个自动化还不能通过 Siri 运行。")
+        }
+    }
+
+    private var siriMissingKeyMessage: String {
+        String(localized: "请先在“自动化指令”的“设置 → AI”里配置 DeepSeek API Key。")
+    }
+
+    /// 后台读取钥匙串，不弹授权框。读不到时由调用方给出可操作的提示。
+    private func siriHasDeepSeekKey() -> Bool {
+        guard let key = KeychainStore.readSilently()?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+              !key.isEmpty else { return false }
+        if !hasDeepSeekKey {
+            hasDeepSeekKey = true
+            defaults.set(true, forKey: "native_hasDeepSeekKey")
+        }
+        return true
     }
 
     func togglePause() {
@@ -1984,10 +2185,7 @@ final class AppModel: ObservableObject {
         }
 
         let notes = ScheduleNotes.merged(existing: exam.notes,
-                                         location: location,
-                                         requirements: requirements,
-                                         start: timeChanged ? newStart : nil,
-                                         end: timeChanged ? newEnd : nil)
+                                         requirements: requirements)
         CalendarService.shared.updateEvent(uid: exam.uid,
                                            title: exam.title,
                                            start: newStart,
@@ -2311,12 +2509,51 @@ final class AppModel: ObservableObject {
         reloadUpcomingExams()
     }
 
-    /// 自动刷新：系统日历变化、App 回到前台、或看板开着时每分钟执行一次。
+    /// 自动刷新：系统日历变化、App 回到前台、或每分钟执行一次。
+    /// 即使当前不在日程页面也要读取，因为截止通知和逾期标题不依赖页面。
     /// 静默进行：报告文件没变就不重新解码，也不会反复弹失败通知。
     func refreshScheduleBoardLive() {
-        guard selection == .schedule || selection == .scheduleReport else { return }
         reloadScheduleReportIfChanged()
         reloadLiveScheduleEntries()
+    }
+
+    /// One-time cleanup of old event notes written by earlier versions.
+    /// Fingerprints/course markers move to the event URL, reminders stay in
+    /// the real alarms, and only 详细要求 + 原文出处 remain in the note.
+    func startNoteCleanupIfNeeded() {
+        let key = "native_eventNotesCleanupV1"
+        guard !defaults.bool(forKey: key), noteCleanupProcess == nil, !notesCleanupRunning else { return }
+        guard !scheduleRunning, !courseImportRunning else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in
+                self?.startNoteCleanupIfNeeded()
+            }
+            return
+        }
+        guard let script = PythonRuntime.script("clean_event_notes.py", in: "Schedule") else { return }
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: PythonRuntime.executable)
+        p.arguments = [script.path, "--json"]
+        p.standardOutput = FileHandle.nullDevice
+        p.standardError = FileHandle.nullDevice
+        p.terminationHandler = { [weak self] proc in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.noteCleanupProcess = nil
+                self.notesCleanupRunning = false
+                if proc.terminationStatus == 0 {
+                    self.defaults.set(true, forKey: key)
+                    self.logEvent(String(localized: "已清理日程备注中的旧格式元数据。"))
+                }
+            }
+        }
+        do {
+            notesCleanupRunning = true
+            try p.run()
+            noteCleanupProcess = p
+        } catch {
+            notesCleanupRunning = false
+            logEvent(String(format: String(localized: "清理日程备注失败：%@"), error.localizedDescription))
+        }
     }
 
     private func startScheduleLiveRefresh() {
@@ -2366,9 +2603,12 @@ final class AppModel: ObservableObject {
                     // 只在错误内容变化时提示一次，避免自动刷新反复弹通知。
                     if error != self.liveScheduleError {
                         self.liveScheduleError = error
-                        AutomationNotifier.shared.showNotice(
-                            title: String(localized: "日程看板"), body: error)
+                        if self.selection == .schedule || self.selection == .scheduleReport {
+                            AutomationNotifier.shared.showNotice(
+                                title: String(localized: "日程看板"), body: error)
+                        }
                     }
+                    self.finishLiveScheduleWaiters()
                     return
                 }
                 let formatter = DateFormatter()
@@ -2384,14 +2624,32 @@ final class AppModel: ObservableObject {
                     entry.calendar = self.scheduleLogicalCategory(entry.calendar)
                     return entry
                 }
+                self.prunePendingOverdueCompletions()
                 self.liveScheduleError = nil
                 self.liveScheduleWindowEnd = to
                 self.liveScheduleUpdatedAt = Date()
-                self.syncCompletedDDLTitles()
+                self.syncDDLStatusTitles()
                 self.syncWidgetDeadlineSnapshot()
-                self.refreshAIAdviceIfNeeded()
+                self.refreshAIAdviceIfNeeded(allowOutsideBoard: true)
+                self.scheduleDeadlineNotifications()
+                self.finishLiveScheduleWaiters()
             }
         }
+    }
+
+    /// 供 Siri 等需要明确结果的后台调用等待日历快照刷新完成。
+    func reloadLiveScheduleEntriesAndWait() async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            liveScheduleWaiters.append(continuation)
+            reloadLiveScheduleEntries()
+        }
+    }
+
+    private func finishLiveScheduleWaiters() {
+        guard !liveScheduleWaiters.isEmpty else { return }
+        let waiters = liveScheduleWaiters
+        liveScheduleWaiters.removeAll()
+        for waiter in waiters { waiter.resume() }
     }
 
     /// 「概述」的数据源：读到系统日历后，日历就是唯一的来源。报告里的
@@ -2439,6 +2697,7 @@ final class AppModel: ObservableObject {
         }
         if AIAdviceCache.writeWidgetDeadlinesIfChanged(items) {
             WidgetCenter.shared.reloadTimelines(ofKind: AIAdviceCache.widgetKind)
+            WidgetCenter.shared.reloadTimelines(ofKind: AIAdviceCache.deadlineWidgetKind)
         }
     }
 
@@ -2582,6 +2841,13 @@ final class AppModel: ObservableObject {
            let cached = try? JSONDecoder().decode(AIAdviceContent.self, from: data) {
             adviceContent = cached
         }
+        // 把可静默读取的 API key 同步给桌面小组件；App 退出后小组件也能
+        // 按当前时间自行重新生成建议。读不到时不弹框，也不删除旧文件。
+        if hasDeepSeekKey {
+            DispatchQueue.global(qos: .utility).async {
+                _ = KeychainStore.readSilently()
+            }
+        }
         // 桌面小组件读的是 Application Support 里的镜像；启动时对齐一次，
         // 避免旧版本留下的看板缓存和小组件内容不一致。
         if AIAdviceCache.syncWidgetSnapshotFromSource() {
@@ -2606,6 +2872,46 @@ final class AppModel: ObservableObject {
             let r = rhs.startDate ?? .distantFuture
             if l == r { return lhs.title.localizedStandardCompare(rhs.title) == .orderedAscending }
             return l < r
+        }
+    }
+
+    /// 桌面小组件在 App 完全退出后仍要能按当前时间重新生成建议，因此这里
+    /// 保存完整日程上下文（不含 API key）和可选的 SF Symbols 清单。
+    /// 已完成的 DDL 不写入；小组件会用与主 App 相同的 7 天窗口和签名规则筛选。
+    private func syncWidgetAdviceInput() {
+        let source = scheduleBoardEntries.filter { item in
+            !(item.isDeadlineSchedule && isScheduleCompleted(item))
+        }.sorted { lhs, rhs in
+            let l = lhs.startDate ?? .distantFuture
+            let r = rhs.startDate ?? .distantFuture
+            if l == r { return lhs.title.localizedStandardCompare(rhs.title) == .orderedAscending }
+            return l < r
+        }
+        let fingerprint = source.map { item in
+            [item.scheduleKey, item.title, item.start ?? "", item.end ?? "",
+             item.calendar ?? "", item.suggestedLocation,
+             item.isDeadlineSchedule ? "ddl" : "event"].joined(separator: AIAdviceWidgetSupport.separator)
+        }.joined(separator: "\n")
+        guard fingerprint != widgetAdviceInputSignature
+                || !FileManager.default.fileExists(atPath: AIAdviceCache.widgetAdviceInputURL.path) else {
+            return
+        }
+        let input = AIWidgetAdviceInput(
+            version: AIAdviceWidgetSupport.currentVersion,
+            generatedAt: adviceISOString(Date()),
+            entries: source.map { item in
+                AIWidgetAdviceEntry(scheduleKey: item.scheduleKey,
+                                    title: item.title,
+                                    start: item.start ?? "",
+                                    end: item.end ?? "",
+                                    calendar: item.calendar ?? "",
+                                    location: item.suggestedLocation,
+                                    isDeadline: item.isDeadlineSchedule)
+            },
+            symbolPrompt: adviceSymbolPrompt,
+            symbolNames: Array(adviceSymbolNames))
+        if AIAdviceCache.writeWidgetAdviceInput(input) {
+            widgetAdviceInputSignature = fingerprint
         }
     }
 
@@ -2666,39 +2972,72 @@ final class AppModel: ObservableObject {
     }
 
     /// 看板刷新时自动调用；有缓存且日程窗口与时间分桶一致时不重复请求。
-    func refreshAIAdviceIfNeeded(force: Bool = false) {
+    /// `completion` 供 Siri 工具等待最终结果；`allowOutsideBoard` 让后台请求
+    /// 不依赖用户当前是否正停在「日程看板 › 概述」。
+    func refreshAIAdviceIfNeeded(force: Bool = false,
+                                 allowOutsideBoard: Bool = false,
+                                 allowKeychainPrompt: Bool = true,
+                                 completion: ((AIAdviceContent?, String?) -> Void)? = nil) {
+        if let completion { adviceCompletionWaiters.append(completion) }
         if force { adviceKeyRetryAfter = nil }
         guard !adviceLoading else { return }
-        guard selection == .scheduleReport else { return }
-        guard scheduleReportCategory == "overview" else { return }
-        guard liveScheduleUpdatedAt != nil else { return }
+        guard allowOutsideBoard || selection == .scheduleReport else {
+            finishAdviceWaiters(content: adviceContent, error: adviceError)
+            return
+        }
+        guard allowOutsideBoard || scheduleReportCategory == "overview" else {
+            finishAdviceWaiters(content: adviceContent, error: adviceError)
+            return
+        }
+        guard liveScheduleUpdatedAt != nil else {
+            finishAdviceWaiters(content: adviceContent, error: adviceError)
+            return
+        }
         let now = Date()
         let candidates = adviceCandidates()
+        syncWidgetAdviceInput()
         let signature = adviceSignature(for: candidates, now: now)
         if !force, let content = adviceContent, content.windowSignature == signature {
+            finishAdviceWaiters(content: content, error: nil)
             return
         }
         if !force, let failed = adviceFailedSignature, failed == signature,
            let at = adviceFailedAt, Date().timeIntervalSince(at) < 300 {
+            finishAdviceWaiters(content: adviceContent, error: adviceError)
             return
         }
         if !force, let retryAfter = adviceKeyRetryAfter, Date() < retryAfter {
+            finishAdviceWaiters(content: adviceContent, error: adviceError)
             return
         }
         adviceLoading = true
         adviceError = nil
-        // 钥匙串授权提示可能阻塞当前线程；自动分析必须放到后台，
-        // 否则首次升级后的签名变化会把整个看板卡在系统密码框上。
+        // 首次自动分析可以弹出一次钥匙串授权（后台线程，不阻塞看板）；
+        // 授权成功后钥匙串读取结果会缓存在内存里，之后更新不再弹。
+        let promptForKeychain = allowKeychainPrompt
+            && !didPromptForKeychainForAdvice
+            && hasDeepSeekKey && NSApp.isActive
+        if promptForKeychain { didPromptForKeychainForAdvice = true }
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let key = KeychainStore.read() ?? ""
+            let key = (promptForKeychain ? KeychainStore.read()
+                                         : KeychainStore.readSilently()) ?? ""
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 guard !key.isEmpty else {
                     self.adviceLoading = false
-                    self.adviceError = String(localized: "请先在“设置…”中配置 DeepSeek API Key。")
-                    self.adviceFailedSignature = signature
-                    self.adviceFailedAt = Date()
-                    self.adviceKeyRetryAfter = Date().addingTimeInterval(3600)
+                    self.adviceError = self.hasDeepSeekKey
+                        ? String(localized: "无法读取已保存的 DeepSeek API Key，请到“设置 → AI”重新授权一次。")
+                        : String(localized: "请先在“设置…”中配置 DeepSeek API Key。")
+                    if promptForKeychain || !self.hasDeepSeekKey {
+                        self.adviceFailedSignature = signature
+                        self.adviceFailedAt = Date()
+                    }
+                    // 没有 key 才锁一小时；有 key 只是本次没授权的话，
+                    // 后续会静默重试，不会在这里反复弹授权框。
+                    if !self.hasDeepSeekKey {
+                        self.adviceKeyRetryAfter = Date().addingTimeInterval(3600)
+                    }
+                    self.finishAdviceWaiters(content: nil, error: self.adviceError)
                     return
                 }
                 self.requestAdviceSuggestions(key: key, candidates: candidates,
@@ -2836,6 +3175,7 @@ final class AppModel: ObservableObject {
                 self.adviceFailedSignature = nil
                 self.adviceFailedAt = nil
                 self.adviceKeyRetryAfter = nil
+                self.finishAdviceWaiters(content: content, error: nil)
             }
         }.resume()
     }
@@ -2845,6 +3185,40 @@ final class AppModel: ObservableObject {
         adviceError = message
         adviceFailedSignature = signature
         adviceFailedAt = Date()
+        finishAdviceWaiters(content: nil, error: message)
+    }
+
+    private func finishAdviceWaiters(content: AIAdviceContent?, error: String?) {
+        guard !adviceCompletionWaiters.isEmpty else { return }
+        let waiters = adviceCompletionWaiters
+        adviceCompletionWaiters.removeAll()
+        for waiter in waiters { waiter(content, error) }
+    }
+
+    /// Siri 读取「当下建议」。先刷新日历快照，再复用看板的缓存签名判断：
+    /// 日程或 30 分钟时间桶没变就直接返回，变了才请 AI 重新生成。
+    /// 生成失败时回退到上一次保存的建议，并明确标记为较旧。
+    func adviceForSiri() async -> (content: AIAdviceContent?, error: String?, isStale: Bool) {
+        let cached = adviceContent ?? AIAdviceCache.loadSource()
+        await reloadLiveScheduleEntriesAndWait()
+        guard liveScheduleUpdatedAt != nil else {
+            let message = liveScheduleError
+                ?? String(localized: "无法读取系统日历，请先允许“自动化指令”访问日历。")
+            return (cached, message, cached != nil)
+        }
+        let result = await withCheckedContinuation { (continuation: CheckedContinuation<(AIAdviceContent?, String?), Never>) in
+            refreshAIAdviceIfNeeded(allowOutsideBoard: true,
+                                    allowKeychainPrompt: false) { content, error in
+                continuation.resume(returning: (content, error))
+            }
+        }
+        if let content = result.0 {
+            return (content, nil, false)
+        }
+        if let cached {
+            return (cached, result.1, true)
+        }
+        return (nil, result.1 ?? String(localized: "还没有当下建议。请打开“自动化指令”的日程看板后再试。"), false)
     }
 
     private func saveAdviceContent(_ content: AIAdviceContent) {
@@ -2863,51 +3237,278 @@ final class AppModel: ObservableObject {
         completedScheduleKeys.contains(item.scheduleKey)
     }
 
-    func setScheduleCompleted(_ item: ScheduleEntry, _ completed: Bool) {
-        guard isScheduleCompleted(item) != completed else { return }
-        let applyLocal: () -> Void = { [weak self] in
-            guard let self else { return }
-            if completed {
-                self.completedScheduleKeys.insert(item.scheduleKey)
-            } else {
-                self.completedScheduleKeys.remove(item.scheduleKey)
-            }
-            self.refreshAIAdviceIfNeeded()
-            self.syncWidgetDeadlineSnapshot()
-        }
-        guard let uid = item.uid, !uid.isEmpty else {
-            applyLocal()
+    func setScheduleCompleted(_ item: ScheduleEntry,
+                             _ completed: Bool,
+                             completion: ((Bool) -> Void)? = nil) {
+        guard isScheduleCompleted(item) != completed else {
+            completion?(true)
             return
         }
-        let targetTitle = completed ? item.completedDDLTitle : item.openDDLTitle
+        let targetTitle = completed ? item.completedDDLTitle
+            : (item.isDeadlineOverdue ? item.overdueDDLTitle : item.openDDLTitle)
+        guard let uid = item.uid, !uid.isEmpty else {
+            applyLocalDDLCompletion(scheduleKey: item.scheduleKey, completed: completed)
+            completion?(true)
+            return
+        }
         CalendarService.shared.updateEventTitle(uid: uid, title: targetTitle) { [weak self] ok, error in
             DispatchQueue.main.async {
                 guard let self else { return }
                 if ok {
-                    applyLocal()
+                    self.applyLocalDDLCompletion(scheduleKey: item.scheduleKey, completed: completed)
                 } else {
                     let message = error ?? String(localized: "修改日历事件名称失败。")
                     self.alertMessage = String(format: String(localized: "修改日历事件名称失败：%@"), message)
+                }
+                completion?(ok)
+            }
+        }
+    }
+
+    /// 「逾期处理」卡片的勾选只暂存，直到工具栏的完成键被点击。
+    func isOverdueCompletionSelected(_ item: ScheduleEntry) -> Bool {
+        pendingOverdueCompletionKeys.contains(item.scheduleKey)
+    }
+
+    func setOverdueCompletionSelected(_ item: ScheduleEntry, _ selected: Bool) {
+        guard item.isCalendarOverdueMarked, !isScheduleCompleted(item) else { return }
+        if selected {
+            pendingOverdueCompletionKeys.insert(item.scheduleKey)
+        } else {
+            pendingOverdueCompletionKeys.remove(item.scheduleKey)
+        }
+    }
+
+    func isOverdueCompletionSubmitting(_ item: ScheduleEntry) -> Bool {
+        submittingOverdueCompletionKeys.contains(item.scheduleKey)
+    }
+
+    /// 工具栏的完成键：只提交仍带有「⚠️ 已逾期｜」日历标记的已勾选条目。
+    func commitPendingOverdueCompletions() {
+        guard !pendingOverdueCompletionKeys.isEmpty else { return }
+        let selected = scheduleBoardEntries.filter { item in
+            pendingOverdueCompletionKeys.contains(item.scheduleKey)
+                && item.isCalendarOverdueMarked
+                && !isScheduleCompleted(item)
+        }
+        let selectedKeys = Set(selected.map(\.scheduleKey))
+        let staleKeys = pendingOverdueCompletionKeys.subtracting(selectedKeys)
+        if !staleKeys.isEmpty {
+            pendingOverdueCompletionKeys.subtract(staleKeys)
+        }
+        guard !selected.isEmpty else { return }
+        // 立即从待办列表移除并隐藏，等日历标题写入成功；失败时再放回，允许重试。
+        pendingOverdueCompletionKeys.subtract(selectedKeys)
+        submittingOverdueCompletionKeys.formUnion(selectedKeys)
+        for item in selected {
+            setScheduleCompleted(item, true) { [weak self] ok in
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    self.submittingOverdueCompletionKeys.remove(item.scheduleKey)
+                    if !ok {
+                        self.pendingOverdueCompletionKeys.insert(item.scheduleKey)
+                    }
                 }
             }
         }
     }
 
-    /// 把已保存的完成状态同步到系统日历标题：升级前已经勾选过的条目、
-    /// 或旧流程把标题写回“⏰ 截止”时，下次读取日历会自动恢复“✅ 已完成”。
-    private func syncCompletedDDLTitles() {
+    /// 日历刷新或完成状态变化后，清掉已经不再是「⚠️ 已逾期」的暂存勾选。
+    private func prunePendingOverdueCompletions() {
+        guard !pendingOverdueCompletionKeys.isEmpty else { return }
+        let stillPending = Set(scheduleBoardEntries.filter { item in
+            item.isCalendarOverdueMarked && !isScheduleCompleted(item)
+        }.map(\.scheduleKey))
+        pendingOverdueCompletionKeys.formIntersection(stillPending)
+    }
+
+    /// 工具栏「完成逾期处理」按钮是否显示：至少有一个仍有效的暂存勾选。
+    var hasPendingOverdueCompletions: Bool {
+        scheduleBoardEntries.contains { item in
+            pendingOverdueCompletionKeys.contains(item.scheduleKey)
+                && item.isCalendarOverdueMarked
+                && !isScheduleCompleted(item)
+        }
+    }
+
+    /// 完成状态、提醒通知、桌面快照和下一次截止检查都在这个入口里一起更新。
+    private func applyLocalDDLCompletion(scheduleKey: String, completed: Bool) {
+        if completed {
+            completedScheduleKeys.insert(scheduleKey)
+            cancelDeadlineNotification(for: scheduleKey)
+        } else {
+            completedScheduleKeys.remove(scheduleKey)
+        }
+        refreshAIAdviceIfNeeded(allowOutsideBoard: true)
+        syncWidgetDeadlineSnapshot()
+        scheduleDeadlineNotifications()
+        scheduleNextDeadlineCheck()
+    }
+
+    /// 把系统日历的 DDL 标题同步成当前状态：
+    /// 已完成 -> “✅ 已完成｜…”，未完成且已过截止时刻 -> “⚠️ 已逾期｜…”，
+    /// 未完成且还在未来 -> “⏰ 截止｜…”。只改本 App 生成过前缀的标题，
+    /// 不覆盖用户自己写的普通日程标题。
+    private func syncDDLStatusTitles() {
+        guard !notesCleanupRunning else { return }
+        let now = Date()
         for item in liveScheduleEntries {
-            guard item.isDeadlineSchedule, isScheduleCompleted(item),
-                  let uid = item.uid, !uid.isEmpty else { continue }
-            let target = item.completedDDLTitle
-            guard item.title != target, !syncingCompletionTitles.contains(uid) else { continue }
-            syncingCompletionTitles.insert(uid)
+            guard item.isDeadlineSchedule, let deadline = item.endDate ?? item.startDate else { continue }
+            // 用户直接在日历里改成“✅ 已完成｜…”时也把它视为完成标记，
+            // 避免下一次同步又把它改回“⏰ 截止”或“⚠️ 已逾期”。
+            if item.title.hasPrefix("✅ 已完成"), !isScheduleCompleted(item) {
+                completedScheduleKeys.insert(item.scheduleKey)
+                continue
+            }
+            guard let uid = item.uid, !uid.isEmpty else { continue }
+            let target: String
+            if isScheduleCompleted(item) {
+                target = item.completedDDLTitle
+            } else {
+                let generatedPrefix = item.title.hasPrefix("⏰") || item.title.hasPrefix("✅")
+                    || item.title.hasPrefix("⚠️")
+                guard generatedPrefix else { continue }
+                target = deadline <= now ? item.overdueDDLTitle : item.openDDLTitle
+            }
+            guard item.title != target, !syncingDDLTitles.contains(uid) else { continue }
+            syncingDDLTitles.insert(uid)
             CalendarService.shared.updateEventTitle(uid: uid, title: target) { [weak self] _, _ in
                 DispatchQueue.main.async {
-                    self?.syncingCompletionTitles.remove(uid)
+                    self?.syncingDDLTitles.remove(uid)
                 }
             }
         }
+    }
+
+    /// 截止提醒只保留“尚未完成、截止时刻还没到”的 DDL。
+    /// 用签名避免每分钟刷新日历都重排一遍系统通知。
+    private func scheduleDeadlineNotifications() {
+        // 冷启动的通知动作可能比第一次日历读取更早到达；没有日程数据时
+        // 绝不能把系统里已有的截止提醒清空。
+        guard liveScheduleUpdatedAt != nil || scheduleReport != nil else { return }
+        let now = Date()
+        var seen = Set<String>()
+        var planned: [(key: String, uid: String, title: String, deadline: Date)] = []
+        for item in scheduleBoardEntries {
+            guard item.isDeadlineSchedule, !isScheduleCompleted(item),
+                  let deadline = item.endDate ?? item.startDate, deadline > now,
+                  seen.insert(item.scheduleKey).inserted else { continue }
+            planned.append((key: item.scheduleKey, uid: item.uid ?? "",
+                            title: item.deadlineDisplayTitle, deadline: deadline))
+        }
+        planned.sort { lhs, rhs in
+            if lhs.deadline == rhs.deadline { return lhs.key < rhs.key }
+            return lhs.deadline < rhs.deadline
+        }
+        let signature = planned
+            .map { "\($0.key)|\($0.deadline.timeIntervalSince1970)|\($0.title)" }
+            .joined(separator: "\n")
+        guard signature != deadlineNotificationSignature else {
+            scheduleNextDeadlineCheck()
+            return
+        }
+        deadlineNotificationSignature = signature
+        deadlineNotificationGeneration &+= 1
+        let generation = deadlineNotificationGeneration
+        UNUserNotificationCenter.current().getPendingNotificationRequests { [weak self] requests in
+            DispatchQueue.main.async {
+                guard let self,
+                      self.deadlineNotificationGeneration == generation else { return }
+                let center = UNUserNotificationCenter.current()
+                let ids = requests
+                    .map(\.identifier)
+                    .filter { $0.hasPrefix(DeadlineReminder.notificationPrefix) }
+                if !ids.isEmpty { center.removePendingNotificationRequests(withIdentifiers: ids) }
+                for entry in planned {
+                    let content = UNMutableNotificationContent()
+                    content.title = String(localized: "截止时间到了")
+                    content.body = String(format: String(localized: "「%@」完成了吗？"), entry.title)
+                    content.sound = .default
+                    content.categoryIdentifier = DeadlineReminder.categoryIdentifier
+                    content.interruptionLevel = .timeSensitive
+                    content.userInfo = [
+                        DeadlineReminder.userInfoKey: entry.key,
+                        DeadlineReminder.userInfoUID: entry.uid,
+                        DeadlineReminder.userInfoTitle: entry.title,
+                        DeadlineReminder.userInfoTime: entry.deadline.timeIntervalSince1970,
+                        "route": "scheduleReport"
+                    ]
+                    let components = Calendar.current.dateComponents(
+                        [.year, .month, .day, .hour, .minute, .second], from: entry.deadline)
+                    let trigger = UNCalendarNotificationTrigger(dateMatching: components, repeats: false)
+                    center.add(UNNotificationRequest(
+                        identifier: DeadlineReminder.notificationIdentifier(for: entry.key),
+                        content: content, trigger: trigger))
+                }
+            }
+        }
+        scheduleNextDeadlineCheck()
+    }
+
+    /// 在下一个截止时刻精确醒来一次，更新逾期标题并排下一个定时器。
+    /// 如果 App 在这次不动时被退出，系统通知仍会送达，用户点动作后会重新启动 App。
+    private func scheduleNextDeadlineCheck() {
+        guard liveScheduleUpdatedAt != nil || scheduleReport != nil else { return }
+        deadlineCheckTimer?.invalidate()
+        deadlineCheckTimer = nil
+        let now = Date()
+        let next = scheduleBoardEntries.compactMap { item -> Date? in
+            guard item.isDeadlineSchedule, !isScheduleCompleted(item),
+                  let deadline = item.endDate ?? item.startDate, deadline > now else { return nil }
+            return deadline
+        }.min()
+        guard let next else { return }
+        let timer = Timer(fire: next, interval: 0, repeats: false) { [weak self] _ in
+            Task { @MainActor in self?.handleDeadlineMoment() }
+        }
+        timer.tolerance = 0.5
+        RunLoop.main.add(timer, forMode: .common)
+        deadlineCheckTimer = timer
+    }
+
+    private func handleDeadlineMoment() {
+        deadlineCheckTimer = nil
+        syncDDLStatusTitles()
+        scheduleDeadlineNotifications()
+        scheduleNextDeadlineCheck()
+        refreshAIAdviceIfNeeded(allowOutsideBoard: true)
+    }
+
+    private func cancelDeadlineNotification(for scheduleKey: String) {
+        let id = DeadlineReminder.notificationIdentifier(for: scheduleKey)
+        let center = UNUserNotificationCenter.current()
+        center.removePendingNotificationRequests(withIdentifiers: [id])
+        center.removeDeliveredNotifications(withIdentifiers: [id])
+    }
+
+    /// 用户点了截止通知上的「已完成」或「还没完成」。通知可能把 App 从
+    /// 未运行状态冷启动，所以这里的写入必须独立于当前页面和内存快照。
+    @MainActor
+    func handleDeadlineNotificationAction(_ action: DeadlineReminderAction) {
+        if action.completed {
+            applyLocalDDLCompletion(scheduleKey: action.scheduleKey, completed: true)
+            if !action.uid.isEmpty {
+                CalendarService.shared.updateEventTitle(
+                    uid: action.uid,
+                    title: "✅ 已完成｜\(action.displayTitle)") { _, _ in }
+            }
+        } else {
+            guard !completedScheduleKeys.contains(action.scheduleKey),
+                  action.deadline <= Date() else { return }
+            if !action.uid.isEmpty {
+                CalendarService.shared.updateEventTitle(
+                    uid: action.uid,
+                    title: "⚠️ 已逾期｜\(action.displayTitle)") { [weak self] _, _ in
+                    DispatchQueue.main.async {
+                        self?.scheduleDeadlineNotifications()
+                        self?.scheduleNextDeadlineCheck()
+                    }
+                }
+            }
+            scheduleDeadlineNotifications()
+            scheduleNextDeadlineCheck()
+        }
+        refreshScheduleBoardLive()
     }
 
     func scheduleDraftDate(_ item: ScheduleEntry) -> Date {
@@ -3120,6 +3721,7 @@ final class AppModel: ObservableObject {
     private func scheduleContentKey(_ title: String) -> String {
         var value = title
         value = value.replacingOccurrences(of: #"^⏰[^｜|]*[｜|]"#, with: "", options: .regularExpression)
+        value = value.replacingOccurrences(of: #"^(?:✅ 已完成|⚠️ 已逾期)[｜|]"#, with: "", options: .regularExpression)
         value = value.replacingOccurrences(of: #"[（(][^）)]*[）)]"#, with: "", options: .regularExpression)
         value = value.replacingOccurrences(of: #"当堂|随堂|堂上|课上|课堂|当场|现场"#, with: "", options: .regularExpression)
         value = value.replacingOccurrences(of: #"提交|上交|补交|截止|DDL|ddl|作业|任务"#, with: "", options: .regularExpression)

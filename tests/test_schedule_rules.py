@@ -596,10 +596,16 @@ class ConfirmWriteTest(unittest.TestCase):
         add = next(call for call in calls if 'cal_add3.applescript' in call[1])
         self.assertEqual(add[6], '综合楼101')
         self.assertEqual(add[8], '2026-12-20T12:10:00')
-        self.assertIn('时间：2026-12-20 12:30–13:00', add[7])
-        self.assertIn('地点：综合楼101', add[7])
+        self.assertNotIn('时间：', add[7])
+        self.assertNotIn('地点：', add[7])
+        self.assertNotIn('来源：', add[7])
+        self.assertNotIn('提醒：', add[7])
+        self.assertNotIn('DSH-NIGHTLY', add[7])
         self.assertIn('详细要求：', add[7])
         self.assertIn('• 课后作业', add[7])
+        self.assertIn('原文出处：', add[7])
+        self.assertIn('安全教育活动在综合楼101于12月20日12:30至13:00进行', add[7])
+        self.assertTrue(add[11].startswith('automationcommands-meta://schedule/'))
         report = json.loads(tmp.read_text(encoding='utf-8'))
         self.assertEqual(report['pending'], [])
         created = report['created'][0]
@@ -652,7 +658,10 @@ class ConfirmWriteTest(unittest.TestCase):
         self.assertEqual(add[3], '⏰ 截止｜第8章化学作业')
         self.assertEqual(add[4], '2026-12-17T16:00:00')
         self.assertEqual(add[5], '2026-12-17T16:00:00')
-        self.assertIn('截止：2026-12-17 16:00', add[7])
+        self.assertNotIn('截止：', add[7])
+        self.assertIn('原文出处：', add[7])
+        self.assertIn('第8章化学作业12月17日16:00截止', add[7])
+        self.assertTrue(add[11].startswith('automationcommands-meta://schedule/'))
         report = json.loads(tmp.read_text(encoding='utf-8'))
         self.assertEqual(report['created'][0]['title'], '⏰ 截止｜第8章化学作业')
         self.assertEqual(report['created'][0]['start'], '2026-12-17T16:00:00')
@@ -706,8 +715,58 @@ class ConfirmWriteTest(unittest.TestCase):
         self.assertEqual(add[4], '2026-12-20T14:30:00')
         self.assertEqual(add[5], '2026-12-20T14:30:00')
         self.assertEqual(add[6], '综合楼101')
-        self.assertIn('详细要求（原文）：', add[7])
+        self.assertIn('原文出处：', add[7])
         self.assertIn('12月20日14:30在综合楼101宣讲', add[7])
+        self.assertNotIn('详细要求（原文）：', add[7])
+        self.assertTrue(add[11].startswith('automationcommands-meta://schedule/'))
+
+
+class CleanNoteTest(unittest.TestCase):
+    def test_clean_notes_keeps_only_requirements_and_original(self):
+        import event_notes
+        legacy = (
+            'DSH-NIGHTLY:abc123\n'
+            '来源：qq/chat_02/transcript.txt\n'
+            '原文：全国大学英语四、六级考试将于本周六（12月12日）举行\n'
+            '考试类，仅日期无钟点\n'
+            '详细要求：\n'
+            '• 带准考证\n'
+            '• 带身份证\n'
+            '提醒：按类别提醒设置：提前1小时\n'
+            '来源：qq/chat_02/transcript.txt'
+        )
+        cleaned = event_notes.clean_legacy_notes(legacy)
+        self.assertEqual(cleaned, (
+            '详细要求：\n• 带准考证\n• 带身份证\n'
+            '原文出处：\n全国大学英语四、六级考试将于本周六（12月12日）举行'
+        ))
+        self.assertNotIn('DSH-NIGHTLY', cleaned)
+        self.assertNotIn('来源：', cleaned)
+        self.assertNotIn('提醒：', cleaned)
+        self.assertNotIn('考试类', cleaned)
+        url = event_notes.schedule_url('DSH-NIGHTLY:abc123')
+        self.assertEqual(event_notes.fingerprint_from_url(url), 'DSH-NIGHTLY:abc123')
+        self.assertEqual(event_notes.clean_notes('', ''), '')
+        merged = event_notes.merge_notes(
+            '详细要求：\n• 旧要求\n原文出处：\n旧原文', [], '新原文')
+        self.assertEqual(merged, '详细要求：\n• 旧要求\n原文出处：\n新原文')
+        manual = ('报到时间：2026-11-29 13:55。流程：B509签到→B513测试。'
+                  '准考证号：421052026050384。测试时长未公布，按1小时估算。'
+                  '来源：准考证.pdf。DSH-MANUAL:putonghua-20261129')
+        cleaned_manual = event_notes.clean_manual_notes(manual)
+        self.assertIn('原文出处：', cleaned_manual)
+        self.assertIn('流程：B509签到→B513测试', cleaned_manual)
+        self.assertNotIn('DSH-MANUAL', cleaned_manual)
+        self.assertNotIn('来源：', cleaned_manual)
+        self.assertNotIn('准考证号', cleaned_manual)
+        self.assertNotIn('测试时长未公布', cleaned_manual)
+        self.assertEqual(event_notes.clean_exam_notes(
+            '座位号：71。教师：张义。考试名称：学院结业考试。来源：教务系统考试查询。'), '')
+        self.assertEqual(event_notes.clean_exam_notes(
+            '详细要求：\n• 带准考证\n原文出处：\n考试通知'),
+            '详细要求：\n• 带准考证\n原文出处：\n考试通知')
+        inline = event_notes.clean_legacy_notes('缴费说明。来源：QQ群通知。')
+        self.assertEqual(inline, '原文出处：\n缴费说明。')
 
 
 class PromptTest(unittest.TestCase):

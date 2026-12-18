@@ -312,7 +312,8 @@ final class CalendarService {
             let events = store.events(matching: predicate).sorted { $0.startDate < $1.startDate }
             let output = events.map { event in
                 [event.calendar.title, event.eventIdentifier ?? "", event.title ?? "",
-                 format(event.startDate), format(event.endDate), event.notes ?? ""]
+                 format(event.startDate), format(event.endDate), event.notes ?? "",
+                 event.location ?? "", "", event.url?.absoluteString ?? ""]
                     .joined(separator: "\u{1F}")
             }.joined(separator: "\u{1E}")
             return CalendarResult(id: command.id, ok: true, output: output, error: nil)
@@ -333,8 +334,11 @@ final class CalendarService {
             event.endDate = end
             event.location = command.args[4]
             event.notes = command.args[5]
-            for value in command.args.dropFirst(6) where !value.isEmpty {
+            for value in command.args.dropFirst(6).prefix(3) where !value.isEmpty {
                 if let d = date(value) { event.addAlarm(EKAlarm(absoluteDate: d)) }
+            }
+            if command.args.count > 9, !command.args[9].isEmpty {
+                event.url = URL(string: command.args[9])
             }
             do {
                 try store.save(event, span: .thisEvent, commit: true)
@@ -356,11 +360,17 @@ final class CalendarService {
             }
 
         case "update":
-            guard command.args.count >= 3, let event = store.event(withIdentifier: command.args[0]) else {
+            // args: [calendar, uid, title, notes, url?] (the calendar is
+            // implicit because course events only live in 课程与考试).
+            guard command.args.count >= 4,
+                  let event = store.event(withIdentifier: command.args[1]) else {
                 return CalendarResult(id: command.id, ok: false, output: "", error: String(localized: "找不到日程"))
             }
-            event.title = command.args[1]
-            event.notes = command.args[2]
+            event.title = command.args[2]
+            event.notes = command.args[3]
+            if command.args.count > 4, !command.args[4].isEmpty {
+                event.url = URL(string: command.args[4])
+            }
             do {
                 try store.save(event, span: .thisEvent, commit: true)
                 return CalendarResult(id: command.id, ok: true, output: event.eventIdentifier ?? "", error: nil)

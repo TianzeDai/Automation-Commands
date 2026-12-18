@@ -80,7 +80,12 @@ on run argv
 								end if
 							end repeat
 						end try
-						set out to out & (calName as string) & us & (uid of ev) & us & nm & us & my isoDate(start date of ev) & us & my isoDate(end date of ev) & us & ds & us & loc & us & alarmText & rs
+						set evurl to ""
+						try
+							set evurl to url of ev
+						end try
+						if evurl is missing value then set evurl to ""
+						set out to out & (calName as string) & us & (uid of ev) & us & nm & us & my isoDate(start date of ev) & us & my isoDate(end date of ev) & us & ds & us & loc & us & alarmText & us & evurl & rs
 					end repeat
 				end tell
 			end try

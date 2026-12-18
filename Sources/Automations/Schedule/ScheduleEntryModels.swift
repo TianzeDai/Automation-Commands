@@ -160,30 +160,20 @@ enum CountdownText {
 /// Confirmed events keep their detailed requirements as “详细要求：” + “• …”
 /// lines, the same canonical form the AI review writes.
 enum ScheduleNotes {
-    private static let fullTime: DateFormatter = {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "zh_CN")
-        f.dateFormat = "yyyy-MM-dd HH:mm"
-        return f
-    }()
-
-    private static let clockTime: DateFormatter = {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "zh_CN")
-        f.dateFormat = "HH:mm"
-        return f
-    }()
-
+    /// The note is for people: only “详细要求” bullets and “原文出处”.
+    /// Fingerprints, reminder rules and source file paths live elsewhere.
     static func requirementLines(from notes: String) -> [String] {
         guard !notes.isEmpty else { return [] }
         let lines = notes.components(separatedBy: .newlines)
         guard let start = lines.firstIndex(where: {
             $0.trimmingCharacters(in: .whitespaces).hasPrefix("详细要求")
         }) else { return [] }
+        // “详细要求（原文）” is the legacy label for an excerpt, not bullets.
+        if lines[start].contains("原文") { return [] }
         var result: [String] = []
         for line in lines[(start + 1)...] {
             let text = line.trimmingCharacters(in: .whitespaces)
-            if text.hasPrefix("来源：") || text.hasPrefix("提醒：") ||
+            if text.hasPrefix("原文") || text.hasPrefix("来源：") || text.hasPrefix("提醒：") ||
                 text.hasPrefix("地点：") || text.hasPrefix("时间：") ||
                 text.hasPrefix("DDL：") {
                 break
@@ -195,51 +185,62 @@ enum ScheduleNotes {
         return result
     }
 
-    static func merged(existing: String,
-                       location: String?,
-                       requirements: [String]?,
-                       start: Date?,
-                       end: Date?) -> String {
-        let replaceLocation = !(location ?? "").isEmpty
-        let replaceRequirements = !(requirements ?? []).isEmpty
-        var cleaned: [String] = []
-        var skippingRequirements = false
-        for line in existing.components(separatedBy: .newlines) {
+    /// The original chat excerpt: the new “原文出处” block or the legacy
+    /// “原文：/详细要求（原文）：/来源：” forms.
+    static func originalText(from notes: String) -> String {
+        guard !notes.isEmpty else { return "" }
+        let lines = notes.components(separatedBy: .newlines)
+        for (index, line) in lines.enumerated() {
             let text = line.trimmingCharacters(in: .whitespaces)
-            if skippingRequirements {
-                if text.hasPrefix("•") || text.hasPrefix("-") { continue }
-                skippingRequirements = false
+            if text.hasPrefix("原文出处") {
+                let body = lines[(index + 1)...].joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+                if !body.isEmpty { return body }
             }
-            if text.hasPrefix("详细要求") {
-                if replaceRequirements {
-                    skippingRequirements = true
-                    continue
+            if text.hasPrefix("详细要求（原文）") {
+                var body: [String] = []
+                for next in lines[(index + 1)...] {
+                    let value = next.trimmingCharacters(in: .whitespaces)
+                    if value.hasPrefix("来源：") || value.hasPrefix("提醒：") ||
+                        value.hasPrefix("地点：") || value.hasPrefix("时间：") ||
+                        value.hasPrefix("DDL：") || value.hasPrefix("DSH-NIGHTLY:") { break }
+                    if !value.isEmpty { body.append(value) }
                 }
-                cleaned.append(line)
-                continue
+                if !body.isEmpty { return body.joined(separator: "\n") }
             }
-            if replaceLocation && (text.hasPrefix("地点：") || text.hasPrefix("地点:")) { continue }
-            if start != nil && (text.hasPrefix("时间：") || text.hasPrefix("时间:")) { continue }
-            cleaned.append(line)
-        }
-        while let last = cleaned.last, last.trimmingCharacters(in: .whitespaces).isEmpty {
-            cleaned.removeLast()
-        }
-        if let start, let end {
-            if Calendar.current.isDate(start, inSameDayAs: end) {
-                cleaned.append("时间：\(fullTime.string(from: start))–\(clockTime.string(from: end))")
-            } else {
-                cleaned.append("时间：\(fullTime.string(from: start))–\(fullTime.string(from: end))")
+            if text.hasPrefix("原文：") || text.hasPrefix("原文:") {
+                if let colon = text.firstIndex(where: { $0 == "：" || $0 == ":" }) {
+                    let value = String(text[text.index(after: colon)...])
+                        .trimmingCharacters(in: .whitespaces)
+                    if !value.isEmpty { return value }
+                }
+            }
+            if text.hasPrefix("来源：") || text.hasPrefix("来源:") {
+                if let colon = text.firstIndex(where: { $0 == "：" || $0 == ":" }) {
+                    let value = String(text[text.index(after: colon)...])
+                        .trimmingCharacters(in: .whitespaces)
+                    if !value.isEmpty && !value.contains("/") && !value.hasSuffix(".txt") {
+                        return value
+                    }
+                }
             }
         }
-        if replaceLocation, let location {
-            cleaned.append("地点：\(location)")
+        return ""
+    }
+
+    static func merged(existing: String, requirements: [String]?) -> String {
+        let oldRequirements = requirementLines(from: existing)
+        let oldEvidence = originalText(from: existing)
+        let finalRequirements = (requirements ?? []).isEmpty ? oldRequirements : (requirements ?? [])
+        var parts: [String] = []
+        if !finalRequirements.isEmpty {
+            parts.append("详细要求：")
+            parts.append(contentsOf: finalRequirements.map { "• \($0)" })
         }
-        if replaceRequirements, let requirements {
-            cleaned.append("详细要求：")
-            requirements.forEach { cleaned.append("• \($0)") }
+        if !oldEvidence.isEmpty {
+            parts.append("原文出处：")
+            parts.append(oldEvidence)
         }
-        return cleaned.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        return parts.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }
 
@@ -312,6 +313,8 @@ struct ScheduleEntry: Identifiable, Decodable {
         if spanWords.contains(where: { text.contains($0) }) { return false }
         let pointWords = ["ddl", "deadline", "截止", "提交", "作业", "报名截止"]
         if pointWords.contains(where: { text.contains($0) }) { return true }
+        // 完成/逾期后的标题不再带“截止”字样，但仍由本 App 标记成 DDL。
+        if title.hasPrefix("✅ 已完成") || title.hasPrefix("⚠️ 已逾期") { return true }
         // A lone end time without a start is usually a deadline.
         if startDate == nil && endDate != nil { return true }
         return false
@@ -369,10 +372,22 @@ struct ScheduleEntry: Identifiable, Decodable {
         return false
     }
     /// DDL rows live in the deadline countdown rather than the normal日程 rows.
-    /// 完结后日历标题会改成 “✅ 已完成｜…”，仍必须按 DDL 对待。
+    /// 完结后日历标题会改成 “✅ 已完成｜…”，逾期后会改成 “⚠️ 已逾期｜…”，
+    /// 两者仍必须按 DDL 对待。
     var isDeadlineSchedule: Bool {
         isDeadlineLike || title.contains("截止") || title.uppercased().contains("DDL")
-            || title.hasPrefix("✅ 已完成")
+            || title.hasPrefix("✅ 已完成") || title.hasPrefix("⚠️ 已逾期")
+    }
+
+    /// 系统日历里明确标注了「⚠️ 已逾期｜…」的 DDL。
+    /// 「逾期处理」只认这个日历标记，不按截止时间自行推断。
+    var isCalendarOverdueMarked: Bool {
+        title.hasPrefix("⚠️ 已逾期")
+    }
+    /// 截止时刻已经过去、但还没有完成标记。
+    var isDeadlineOverdue: Bool {
+        guard let deadline = endDate ?? startDate else { return false }
+        return deadline <= Date()
     }
     /// A DDL title is shown without the generated “⏰ 截止｜” / “✅ 已完成｜” prefix.
     var deadlineDisplayTitle: String {
@@ -382,15 +397,16 @@ struct ScheduleEntry: Identifiable, Decodable {
                 if !value.isEmpty { return value }
             }
         }
-        for prefix in ["✅ 已完成", "⏰ 截止"] where title.hasPrefix(prefix) {
+        for prefix in ["✅ 已完成", "⏰ 截止", "⚠️ 已逾期"] where title.hasPrefix(prefix) {
             let value = String(title.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
             if !value.isEmpty { return value }
         }
         return title
     }
-    /// 系统日历里的 DDL 标题；完结后使用 “✅ 已完成｜…”。
+    /// 系统日历里的 DDL 标题；完结后使用 “✅ 已完成｜…”，逾期后使用 “⚠️ 已逾期｜…”。
     var openDDLTitle: String { "⏰ 截止｜\(deadlineDisplayTitle)" }
     var completedDDLTitle: String { "✅ 已完成｜\(deadlineDisplayTitle)" }
+    var overdueDDLTitle: String { "⚠️ 已逾期｜\(deadlineDisplayTitle)" }
     /// Stable across EventKit refreshes; report fallback rows may have no UID.
     var scheduleKey: String {
         if let uid, !uid.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {

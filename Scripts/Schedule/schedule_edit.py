@@ -20,9 +20,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT.parent / "Shared"))
 
 from schedule_rules import clean_location, content_key, strip_schedule_prefix  # noqa: E402
 from schedule_suppress import add_suppressed  # noqa: E402
+from event_notes import clean_legacy_notes  # noqa: E402
 from schedule_config import (  # noqa: E402
     all_calendars, calendar_for, category_for_calendar,
 )
@@ -114,7 +116,9 @@ def list_events(day):
     for rec in p.stdout.split(RS):
         f = rec.strip('\n').split(US)
         if len(f) >= 6:
-            rows.append(dict(calendar=f[0], uid=f[1], summary=f[2], start=f[3], end=f[4], description=f[5]))
+            rows.append(dict(calendar=f[0], uid=f[1], summary=f[2], start=f[3], end=f[4],
+                             description=f[5], location=f[6] if len(f) > 6 else "",
+                             url=f[8] if len(f) > 8 else ""))
     return rows
 
 
@@ -178,9 +182,9 @@ def update_event(cal, uid, title, start, end, location='', notes=''):
         raise RuntimeError((p.stderr or p.stdout).strip())
 
 
-def create_event(cal, title, start, end, location='', notes=''):
+def create_event(cal, title, start, end, location='', notes='', url=''):
     p = subprocess.run(['osascript', str(ROOT / 'applescript/cal_add3.applescript'),
-                        cal, title, iso(start), iso(end), location, notes, '', '', ''],
+                        cal, title, iso(start), iso(end), location, notes, '', '', '', url or ''],
                        capture_output=True, text=True, timeout=90)
     if p.returncode != 0:
         raise RuntimeError((p.stderr or p.stdout).strip())
@@ -195,15 +199,8 @@ def update_location_only(cal, uid, location, notes):
 
 
 def update_location_notes(notes, location):
-    """Keep every note line except the old place, then append the new place."""
-    kept = []
-    for line in (notes or '').splitlines():
-        if line.strip().startswith(('地点：', '地点:')):
-            continue
-        kept.append(line)
-    if location:
-        kept.append('地点：' + location)
-    return '\n'.join(kept).strip('\n')
+    """The place is a calendar field; keep the note to requirements/original."""
+    return clean_legacy_notes(notes)
 
 
 def patch_report_location(title, start, location):
@@ -329,14 +326,14 @@ def update_mode(argv):
     old_row = find_report_row(old_title, old_start)
     if new_location_arg is None:
         location = clean_location(found.get('location', ''))
-        notes = found.get('description', '')
+        notes = clean_legacy_notes(found.get('description', ''))
     else:
         location = clean_location(new_location_arg)
         notes = update_location_notes(found.get('description', ''), location)
     if found['calendar'] == target_calendar:
         update_event(target_calendar, found['uid'], new_title, st, en, location, notes)
     else:
-        create_event(target_calendar, new_title, st, en, location, notes)
+        create_event(target_calendar, new_title, st, en, location, notes, found.get('url', ''))
         delete_event(found['calendar'], found['uid'])
     new_entry = {
         'title': new_title, 'calendar': category or cal, 'start': iso(st), 'end': iso(en),

@@ -58,6 +58,7 @@ final class AutomationNotifier: NSObject, UNUserNotificationCenterDelegate {
     var onStopAILookup: (() -> Void)?
     var onLoginCompleted: (() -> Void)?
     var onOpenLoginWindow: (() -> Void)?
+    var onDeadlineAction: ((DeadlineReminderAction) -> Void)?
     private let categoryID = "AUTOMATION_RUNNING"
     private let scheduleCategoryID = "AUTOMATION_SCHEDULE_RUNNING"
     private let schedulePermissionCategoryID = "AUTOMATION_SCHEDULE_PERMISSION"
@@ -89,11 +90,22 @@ final class AutomationNotifier: NSObject, UNUserNotificationCenterDelegate {
     private var pendingSkipIncomplete = false
     private var pendingAllowSchedule = false
     private var pendingDeclineSchedule = false
+    private var pendingDeadlineActions: [DeadlineReminderAction] = []
 
     func setup() {
         let center = UNUserNotificationCenter.current()
-        center.removeAllDeliveredNotifications()
-        center.removeAllPendingNotificationRequests()
+        // 截止提醒要从上一次启动一直留到真正截止；只清掉自动化运行通知，
+        // 不能把 ddl-deadline-* 一起清掉。
+        center.getDeliveredNotifications { notifications in
+            let ids = notifications.map(\.request.identifier)
+                .filter { !$0.hasPrefix(DeadlineReminder.notificationPrefix) }
+            if !ids.isEmpty { center.removeDeliveredNotifications(withIdentifiers: ids) }
+        }
+        center.getPendingNotificationRequests { requests in
+            let ids = requests.map(\.identifier)
+                .filter { !$0.hasPrefix(DeadlineReminder.notificationPrefix) }
+            if !ids.isEmpty { center.removePendingNotificationRequests(withIdentifiers: ids) }
+        }
         center.delegate = self
         let stop = UNNotificationAction(identifier: stopActionID, title: String(localized: "停止"), options: [.destructive])
         let delay = UNNotificationAction(identifier: delayActionID, title: String(localized: "15分钟后运行"), options: [])
@@ -119,7 +131,16 @@ final class AutomationNotifier: NSObject, UNUserNotificationCenterDelegate {
         let openLogin = UNNotificationAction(identifier: openLoginWindowActionID, title: String(localized: "打开登录窗口"), options: [])
         let login = UNNotificationCategory(identifier: loginCategoryID, actions: [loginDone, openLogin], intentIdentifiers: [], options: [])
         let loginNoWindow = UNNotificationCategory(identifier: loginNoWindowCategoryID, actions: [loginDone], intentIdentifiers: [], options: [])
-        center.setNotificationCategories([normal, scheduled, schedulePermission, completed, incomplete, aiLookup, login, loginNoWindow])
+        let deadlineDone = UNNotificationAction(identifier: DeadlineReminder.completedActionIdentifier,
+                                                title: String(localized: "已完成"),
+                                                options: [])
+        let deadlineNotDone = UNNotificationAction(identifier: DeadlineReminder.notCompletedActionIdentifier,
+                                                  title: String(localized: "还没完成"),
+                                                  options: [])
+        let deadline = UNNotificationCategory(identifier: DeadlineReminder.categoryIdentifier,
+                                              actions: [deadlineDone, deadlineNotDone],
+                                              intentIdentifiers: [], options: [])
+        center.setNotificationCategories([normal, scheduled, schedulePermission, completed, incomplete, aiLookup, login, loginNoWindow, deadline])
         center.requestAuthorization(options: [.alert, .sound]) { _, _ in }
     }
 
@@ -371,6 +392,11 @@ final class AutomationNotifier: NSObject, UNUserNotificationCenterDelegate {
             pendingDeclineSchedule = false
             onDeclineSchedule?()
         }
+        if !pendingDeadlineActions.isEmpty {
+            let actions = pendingDeadlineActions
+            pendingDeadlineActions.removeAll()
+            for action in actions { onDeadlineAction?(action) }
+        }
     }
 
     func end() {
@@ -424,7 +450,16 @@ final class AutomationNotifier: NSObject, UNUserNotificationCenterDelegate {
                 if let handler = self.onSkipIncomplete { handler() }
                 else { self.pendingSkipIncomplete = true }
             }
-        } else if response.notification.request.content.userInfo["route"] as? String == "scheduleReport" {
+        } else if response.actionIdentifier == DeadlineReminder.completedActionIdentifier
+                    || response.actionIdentifier == DeadlineReminder.notCompletedActionIdentifier {
+            if let action = deadlineAction(from: response) {
+                DispatchQueue.main.async {
+                    if let handler = self.onDeadlineAction { handler(action) }
+                    else { self.pendingDeadlineActions.append(action) }
+                }
+            }
+        } else if response.actionIdentifier == UNNotificationDefaultActionIdentifier,
+                  response.notification.request.content.userInfo["route"] as? String == "scheduleReport" {
             DispatchQueue.main.async {
                 if let handler = self.onOpenScheduleReport { handler() }
                 else { self.pendingOpenScheduleReport = true }
@@ -432,11 +467,27 @@ final class AutomationNotifier: NSObject, UNUserNotificationCenterDelegate {
         }
         completionHandler()
     }
+
+    private func deadlineAction(from response: UNNotificationResponse) -> DeadlineReminderAction? {
+        let info = response.notification.request.content.userInfo
+        guard let key = info[DeadlineReminder.userInfoKey] as? String, !key.isEmpty,
+              let title = info[DeadlineReminder.userInfoTitle] as? String else { return nil }
+        let time = (info[DeadlineReminder.userInfoTime] as? Double)
+            ?? (info[DeadlineReminder.userInfoTime] as? NSNumber)?.doubleValue
+        guard let time else { return nil }
+        let uid = info[DeadlineReminder.userInfoUID] as? String ?? ""
+        return DeadlineReminderAction(
+            scheduleKey: key,
+            uid: uid,
+            displayTitle: title,
+            deadline: Date(timeIntervalSince1970: time),
+            completed: response.actionIdentifier == DeadlineReminder.completedActionIdentifier)
+    }
 }
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
-    let model = AppModel()
+    let model = AppModel.shared
     private var automationMenu: NSMenu?
     private var libraryMenu: NSMenu?
     private var menuGuardObserver: NSObjectProtocol?
@@ -495,6 +546,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             AutomationNotifier.shared.onOpenLoginWindow = { [weak self] in
                 Task { @MainActor in self?.model.openLoginWindowForCurrent() }
             }
+            AutomationNotifier.shared.onDeadlineAction = { [weak self] action in
+                Task { @MainActor in self?.model.handleDeadlineNotificationAction(action) }
+            }
             AutomationNotifier.shared.flushPendingActions()
             NSApp.setActivationPolicy(.accessory)
             scheduledHideTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { _ in
@@ -538,6 +592,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         AutomationNotifier.shared.onOpenLoginWindow = { [weak self] in
             Task { @MainActor in self?.model.openLoginWindowForCurrent() }
         }
+        AutomationNotifier.shared.onDeadlineAction = { [weak self] action in
+            Task { @MainActor in self?.model.handleDeadlineNotificationAction(action) }
+        }
         AutomationNotifier.shared.flushPendingActions()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
             AutomationNotifier.shared.flushPendingActions()
@@ -558,6 +615,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         }
         NSApp.activate(ignoringOtherApps: true)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
+            self?.model.startNoteCleanupIfNeeded()
+        }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
             if let window = NSApp.windows.first {
                 WindowCloseGuard.shared.install(on: window)
@@ -645,8 +705,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         )
         NSApp.orderFrontStandardAboutPanel(options: [
             .applicationName: String(localized: "自动化指令"),
-            .applicationVersion: "2.3.6",
-            .version: "2612.17",
+            .applicationVersion: "2.3.7",
+            .version: "2612.18",
             .credits: credits
         ])
         NSApp.activate(ignoringOtherApps: true)
