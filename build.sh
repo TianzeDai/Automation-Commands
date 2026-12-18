@@ -79,7 +79,7 @@ epb CFBundleIconFile string AppIcon
 /usr/libexec/PlistBuddy -c "Delete :CFBundleIconName" "$EPLIST" >/dev/null 2>&1 || true
 /usr/libexec/PlistBuddy -c "Add :LSUIElement bool true" "$EPLIST" 2>/dev/null \
   || /usr/libexec/PlistBuddy -c "Set :LSUIElement true" "$EPLIST"
-epb CFBundleShortVersionString string 2.3.7
+epb CFBundleShortVersionString string 2.3.8
 xattr -cr "$ENGINE_APP"
 codesign --force --deep --sign - "$ENGINE_APP" >/dev/null 2>&1 || true
 
@@ -180,8 +180,8 @@ ipb CFBundleDisplayName string 自动化指令
 ipb CFBundleExecutable string 自动化指令
 ipb CFBundleIconFile string AppIcon
 ipb CFBundleIconName string AppIcon
-ipb CFBundleShortVersionString string 2.3.7
-ipb CFBundleVersion string 2612.18
+ipb CFBundleShortVersionString string 2.3.8
+ipb CFBundleVersion string 2612.19
 ipb CFBundleDevelopmentRegion string zh-Hans
 ipb LSMinimumSystemVersion string 27.2
 ipb NSHighResolutionCapable bool true
@@ -208,6 +208,11 @@ printf 'APPL????' > "$UI_APP/Contents/PkgInfo"
 # ---------- 桌面小组件：日程看板 › 概述 › 建议 ----------
 WIDGET_APP="$UI_APP/Contents/PlugIns/AdviceWidget.appex"
 mkdir -p "$WIDGET_APP/Contents/MacOS" "$WIDGET_APP/Contents/Resources"
+# 用资源目录声明小组件原生背景色：浅色纯白、深色纯黑。
+# NSWidgetBackgroundColorName 让小组件配置界面和系统默认底色都使用这个颜色。
+xcrun actool --compile "$WIDGET_APP/Contents/Resources" --platform macosx \
+  --minimum-deployment-target 27.2 --output-format human-readable-text \
+  "$ROOT/Widget/WidgetAssets.xcassets"
 # 手装 appex 需要 Xcode 的两半入口：@main 提供 WidgetKit 的注册代码，
 # 链接器入口切换到扩展宿主（NSExtensionMain），否则 chronod 不会采用这个扩展。
 swiftc -O -whole-module-optimization -parse-as-library -application-extension \
@@ -228,14 +233,15 @@ wpb CFBundleIdentifier string com.automationcommands.app.advice
 wpb CFBundleName string 自动化指令建议
 wpb CFBundleDisplayName string 自动化指令建议
 wpb CFBundleExecutable string AdviceWidget
-wpb CFBundleShortVersionString string 2.3.7
-wpb CFBundleVersion string 2612.18
+wpb CFBundleShortVersionString string 2.3.8
+wpb CFBundleVersion string 2612.19
 wpb CFBundleDevelopmentRegion string zh-Hans
 wpb LSMinimumSystemVersion string 27.2
 /usr/libexec/PlistBuddy -c "Add :CFBundleSupportedPlatforms array" "$WPLIST"
 /usr/libexec/PlistBuddy -c "Add :CFBundleSupportedPlatforms:0 string MacOSX" "$WPLIST"
 /usr/libexec/PlistBuddy -c "Add :NSExtension dict" "$WPLIST"
 /usr/libexec/PlistBuddy -c "Add :NSExtension:NSExtensionPointIdentifier string com.apple.widgetkit-extension" "$WPLIST"
+wpb NSWidgetBackgroundColorName string WidgetBackgroundColor
 wpb NSHumanReadableCopyright string "© 2026 自动化指令 · 保留一切权利"
 printf 'XPC!????' > "$WIDGET_APP/Contents/PkgInfo"
 

@@ -34,6 +34,8 @@ codesign --verify --deep --strict --verbose=2 "$UI_DEST"
 codesign --force --deep --sign - --requirements '=designated => identifier "com.automationcommands.engine"' "$ENGINE_DEST"
 codesign --verify --deep --strict --verbose=2 "$ENGINE_DEST"
 rm -rf "$HOME/Documents/auto-command/data/自动化指令引擎.app"
+# 重新注册小组件扩展，确保 chronod 立刻看到新版本，而不是继续使用旧缓存。
+pluginkit -a "$UI_DEST/Contents/PlugIns/AdviceWidget.appex" >/dev/null 2>&1 || true
 killall Dock 2>/dev/null || true
 
 echo "已安装 UI：$UI_DEST"

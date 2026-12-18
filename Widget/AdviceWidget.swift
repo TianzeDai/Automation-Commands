@@ -485,8 +485,8 @@ struct AdviceWidgetEntryView: View {
     }
 
     private var widgetBackground: some View {
-        // 使用 macOS 原生窗口背景色：浅色外观为纯白，深色外观自动适配。
-        Color(nsColor: .windowBackgroundColor)
+        // NSWidgetBackgroundColorName 指向的原生颜色资源：浅色为纯白，深色为纯黑。
+        Color("WidgetBackgroundColor")
     }
 }
 
