@@ -68,9 +68,22 @@ def latest_logs():
     return max(dirs, key=lambda p: p.stat().st_mtime) if dirs else None
 
 
-def load_transcript(logs):
+def _allowed_apps(apps):
+    """Normalize a comma-separated / iterable app selection; empty means all."""
+    if apps is None:
+        return None
+    if isinstance(apps, str):
+        apps = apps.split(",")
+    allowed = {str(app).strip().lower() for app in apps if str(app).strip()}
+    return allowed or None
+
+
+def load_transcript(logs, apps=None):
     parts, sources = [], []
+    allowed = _allowed_apps(apps)
     for p in sorted(logs.glob("*/chat_*/transcript*.txt")):
+        if allowed and p.relative_to(logs).parts[0].lower() not in allowed:
+            continue
         try:
             t = p.read_text(encoding="utf-8", errors="ignore").strip()
         except Exception:
@@ -138,10 +151,13 @@ _IMAGE_MIME = {'.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
                '.webp': 'image/webp', '.gif': 'image/gif'}
 
 
-def chat_screenshot_paths(logs):
+def chat_screenshot_paths(logs, apps=None):
     """All archived screenshots that belong to this export (stable order)."""
     result = []
+    allowed = _allowed_apps(apps)
     for p in sorted(logs.glob("*/chat_*/images/*")):
+        if allowed and p.relative_to(logs).parts[0].lower() not in allowed:
+            continue
         if p.is_file() and p.suffix.lower() in _IMAGE_MIME:
             result.append(p)
     return result
@@ -165,13 +181,13 @@ def _vision_prompt(count):
     )
 
 
-def recognize_chat_images(key, logs):
+def recognize_chat_images(key, logs, apps=None):
     """Read archived chat screenshots with the vision model and return text.
 
     Empty string when the export has no screenshots. Failures are handled by
     the caller so a vision error never blocks the text-only extraction path.
     """
-    paths = chat_screenshot_paths(logs)
+    paths = chat_screenshot_paths(logs, apps)
     if not paths:
         return ""
     parts = []
@@ -1611,13 +1627,18 @@ def main():
     ap.add_argument("--logs", default="")
     ap.add_argument("--no-write", action="store_true")
     ap.add_argument("--organize-only", action="store_true")
+    ap.add_argument("--apps", default="",
+                    help="只整理这些聊天软件的记录，逗号分隔：wechat,qq,wecom；留空表示全部")
     ap.add_argument("--ai-analysis", action="store_true",
                     help="把全部聊天记录交给 AI 提取日程，关闭本机的规则补漏、推断和改写")
     args=ap.parse_args()
     now=now_local(); logs=Path(args.logs) if args.logs else latest_logs()
     if not logs or not logs.exists():
         raise SystemExit("没有聊天记录目录")
-    text,sources=load_transcript(logs)
+    allowed_apps=_allowed_apps(args.apps)
+    text,sources=load_transcript(logs, allowed_apps)
+    if allowed_apps is not None and not text.strip():
+        raise SystemExit("所选聊天软件没有可整理的聊天记录")
     key=read_key()
     if not key: raise SystemExit("没有 DeepSeek API key")
     # Read the calendar before asking the model: the real course timetable is
@@ -1629,7 +1650,10 @@ def main():
         # 「AI分析」：所有聊天记录都交给 AI；本机不再用规则补漏或推断日程。
         # 聊天截图里的图片文字也先交给视觉模型识别，再和 OCR 文本一起分析。
         try:
-            image_text = recognize_chat_images(key, logs)
+            if allowed_apps is None:
+                image_text = recognize_chat_images(key, logs)
+            else:
+                image_text = recognize_chat_images(key, logs, allowed_apps)
         except Exception as exc:
             print("图片识别失败，继续文本分析：%s" % exc, file=sys.stderr)
             image_text = ""

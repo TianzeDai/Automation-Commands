@@ -1,0 +1,72 @@
+{
+  "features": [
+    "refractivity",
+    "specular-location"
+  ],
+  "fill": {
+    "linear-gradient": [
+      "display-p3:0.00000,0.56000,0.63000,1.00000",
+      "display-p3:0.01000,0.17000,0.39000,1.00000"
+    ],
+    "orientation": {
+      "start": {
+        "x": 0.5,
+        "y": 0.0
+      },
+      "stop": {
+        "x": 0.5,
+        "y": 1.0
+      }
+    }
+  },
+  "groups": [
+    {
+      "name": "自动化循环 · Liquid Glass",
+      "lighting": "individual",
+      "specular": true,
+      "blur-material": 0.35,
+      "layers": [
+        {
+          "name": "SF Symbol · gearshape.arrow.trianglehead.2.clockwise.rotate.90",
+          "image-name": "symbol.png",
+          "glass": true,
+          "fill": {
+            "linear-gradient": [
+              "display-p3:0.84000,0.99000,1.00000,1.00000",
+              "display-p3:0.43000,0.84000,0.92000,1.00000"
+            ],
+            "orientation": {
+              "start": {
+                "x": 0.5,
+                "y": 0.0
+              },
+              "stop": {
+                "x": 0.5,
+                "y": 1.0
+              }
+            }
+          }
+        }
+      ],
+      "refractivity": {
+        "enabled": true,
+        "strength": 0.9,
+        "depth": 0.8
+      },
+      "translucency": {
+        "enabled": true,
+        "value": 0.55
+      },
+      "shadow": {
+        "kind": "layer-color",
+        "opacity": 0.5
+      },
+      "specular-highlight-placement": "outside"
+    }
+  ],
+  "supported-platforms": {
+    "squares": [
+      "macOS"
+    ]
+  }
+}

@@ -24,8 +24,13 @@ struct SpeedCard: View {
                                title: { speedLabel($0) },
                                selection: Binding(get: { model.moocSpeed }, set: { model.moocSpeed = $0 }),
                                width: 92)
+                    .disabled(model.moocLocked)
             },
-            footer: { EmptyView() }
+            footer: {
+                if let hint = model.moocLockedHint {
+                    TaskDependencyHint(hint)
+                }
+            }
         )
     }
 }

@@ -4,6 +4,7 @@
 // 主应用把建议与倒计时分别镜像到 Application Support，小组件只读快照。
 
 import AppKit
+import Network
 import SwiftUI
 import WidgetKit
 
@@ -32,6 +33,19 @@ private enum WidgetAdviceLocalCache {
 }
 
 struct AdviceWidgetProvider: TimelineProvider {
+    /// WidgetKit 的 `.after` 只是“不早于”，失败重试经常被推迟到半小时后。
+    /// 监听网络路径，一旦从不可用变为可用就主动重跑时间线，网络恢复后
+    /// 不用等系统下一次按预算放行（例如午休后刚登录 Wi-Fi）。
+    private static let networkRecoveryMonitor: NWPathMonitor = {
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { path in
+            guard path.status == .satisfied else { return }
+            WidgetCenter.shared.reloadTimelines(ofKind: AIAdviceCache.widgetKind)
+        }
+        monitor.start(queue: DispatchQueue(label: "com.automationcommands.advice-widget-network"))
+        return monitor
+    }()
+
     private static let sampleSuggestions: [AIAdviceSuggestion] = [
         AIAdviceSuggestion(text: "整理逾期作业清单，标出可补交项并联系老师", symbol: "list.bullet"),
         AIAdviceSuggestion(text: "提前到二教302，确认团生会材料与地点", symbol: "mappin.and.ellipse"),
@@ -83,6 +97,7 @@ struct AdviceWidgetProvider: TimelineProvider {
     }
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<AdviceWidgetEntry>) -> Void) {
+        _ = Self.networkRecoveryMonitor
         let now = Date()
         let deadlines = AIAdviceCache.loadWidgetDeadlines()
         let input = AIAdviceCache.loadWidgetAdviceInput()

@@ -12720,6 +12720,310 @@
           }
         }
       }
+    },
+    "聊天记录文件已清理，无法单独运行“整理写入的记录”；请先勾选“提取聊天记录”重新提取。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chat log files were cleared, so “Organize and Write Records” cannot be run on its own. Turn on “Extract Chats” and extract again first."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "聊天记录文件已清理，无法单独运行“整理写入的记录”；请先勾选“提取聊天记录”重新提取。"
+          }
+        }
+      }
+    },
+    "聊天日程提取正在运行，请先等待完成或停止后再清理。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chat schedule extraction is running. Wait for it to finish or stop it before clearing chat log files."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "聊天日程提取正在运行，请先等待完成或停止后再清理。"
+          }
+        }
+      }
+    },
+    "有聊天记录文件未能清理，请重试。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Some chat log files could not be cleared. Please try again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "有聊天记录文件未能清理，请重试。"
+          }
+        }
+      }
+    },
+    "没有发现可清理的聊天记录文件。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No chat log files to clear."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有发现可清理的聊天记录文件。"
+          }
+        }
+      }
+    },
+    "已清理 %lld 个聊天记录文件，释放 %@。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cleared %lld chat log files and freed %@."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已清理 %lld 个聊天记录文件，释放 %@。"
+          }
+        }
+      }
+    },
+    "聊天记录已清理，需重新提取后才能整理": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chat logs cleared; extract chats again before organizing"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "聊天记录已清理，需重新提取后才能整理"
+          }
+        }
+      }
+    },
+    "聊天记录": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chat Logs"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "聊天记录"
+          }
+        }
+      }
+    },
+    "清理后无法单独运行“整理写入的记录”，需要重新提取聊天记录后才能整理写入。已写入日历的日程不受影响。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "After clearing, “Organize and Write Records” cannot be run on its own. Extract chats again before organizing and writing. Schedules already written to the calendar are not affected."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "清理后无法单独运行“整理写入的记录”，需要重新提取聊天记录后才能整理写入。已写入日历的日程不受影响。"
+          }
+        }
+      }
+    },
+    "清理聊天记录文件": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clear Chat Log Files"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "清理聊天记录文件"
+          }
+        }
+      }
+    },
+    "清理上次提取保存的全部聊天记录文件（含记录文本、截图和导出报告）。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clear all chat log files saved by the last extraction (records, screenshots, and export reports)."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "清理上次提取保存的全部聊天记录文件（含记录文本、截图和导出报告）。"
+          }
+        }
+      }
+    },
+    "聊天日程提取正在运行，暂时无法清理。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chat schedule extraction is running; chat logs cannot be cleared right now."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "聊天日程提取正在运行，暂时无法清理。"
+          }
+        }
+      }
+    },
+    "清理聊天记录文件？": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clear Chat Log Files?"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "清理聊天记录文件？"
+          }
+        }
+      }
+    },
+    "将删除上次提取保存的全部聊天记录文件（含记录文本、截图和导出报告）。清理后无法单独运行“整理写入的记录”，需要重新提取聊天记录；此操作无法撤销。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This deletes all chat log files saved by the last extraction (records, screenshots, and export reports). After clearing, “Organize and Write Records” cannot be run on its own; extract chats again first. This cannot be undone."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将删除上次提取保存的全部聊天记录文件（含记录文本、截图和导出报告）。清理后无法单独运行“整理写入的记录”，需要重新提取聊天记录；此操作无法撤销。"
+          }
+        }
+      }
+    },
+    "需先取消勾选“自动检索课程”": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Turn off “Auto Course Discovery” first"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "需先取消勾选“自动检索课程”"
+          }
+        }
+      }
+    },
+    "需先取消勾选“AI 讨论”": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Turn off “AI Discussion” first"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "需先取消勾选“AI 讨论”"
+          }
+        }
+      }
+    },
+    "需先勾选“每日自动执行”": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Turn on “Daily Auto Run” first"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "需先勾选“每日自动执行”"
+          }
+        }
+      }
+    },
+    "需先勾选“提取聊天记录”并重新提取": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Turn on “Extract Chats” and extract again first"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "需先勾选“提取聊天记录”并重新提取"
+          }
+        }
+      }
+    },
+    "需先勾选“提取聊天记录”或“整理写入的记录”": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Turn on “Extract Chats” or “Organize and Write Records” first"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "需先勾选“提取聊天记录”或“整理写入的记录”"
+          }
+        }
+      }
+    },
+    "请至少选择一个要整理写入的聊天软件。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Select at least one chat app to organize."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请至少选择一个要整理写入的聊天软件。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

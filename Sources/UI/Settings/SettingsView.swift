@@ -672,6 +672,7 @@ struct PermissionsSettingsPane: View {
 
 struct AdvancedSettingsPane: View {
     @EnvironmentObject private var model: AppModel
+    @State private var showingChatLogCleanupWarning = false
 
     var body: some View {
         Group {
@@ -689,7 +690,35 @@ struct AdvancedSettingsPane: View {
                     SettingsNoteRow(text: model.cacheMessage)
                 }
             }
+
+            SettingsSection(String(localized: "聊天记录"),
+                            footer: String(localized: "清理后无法单独运行“整理写入的记录”，需要重新提取聊天记录后才能整理写入。已写入日历的日程不受影响。")) {
+                SettingsRow(String(localized: "清理聊天记录文件"),
+                            subtitle: String(localized: "清理上次提取保存的全部聊天记录文件（含记录文本、截图和导出报告）。")) {
+                    Button("清理…") {
+                        showingChatLogCleanupWarning = true
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(model.scheduleRunning)
+                }
+                if model.scheduleRunning {
+                    SettingsDivider()
+                    SettingsNoteRow(text: String(localized: "聊天日程提取正在运行，暂时无法清理。"), tint: .orange)
+                }
+                if !model.chatLogCleanupMessage.isEmpty {
+                    SettingsDivider()
+                    SettingsNoteRow(text: model.chatLogCleanupMessage)
+                }
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .alert(String(localized: "清理聊天记录文件？"), isPresented: $showingChatLogCleanupWarning) {
+            Button("取消", role: .cancel) { }
+            Button("清理聊天记录文件", role: .destructive) {
+                model.clearScheduleChatLogFiles()
+            }
+        } message: {
+            Text("将删除上次提取保存的全部聊天记录文件（含记录文本、截图和导出报告）。清理后无法单独运行“整理写入的记录”，需要重新提取聊天记录；此操作无法撤销。")
+        }
     }
 }

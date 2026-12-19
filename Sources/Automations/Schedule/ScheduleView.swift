@@ -34,7 +34,43 @@ struct ScheduleView: View {
         .defaultScrollAnchor(.top)
         .searchable(text: $model.searchText, placement: .toolbar, prompt: "搜索")
         .environment(\.cardNamespace, "schedule")
-        .task { model.reloadScheduleReport() }
+        .task {
+            model.refreshScheduleChatLogAvailability()
+            model.reloadScheduleReport()
+        }
+    }
+
+    /// 「整理写入的记录」只有在上次提取留下聊天文本、或本次仍会提取时才可用；
+    /// 聊天记录文件被清理后不能单独运行，需要重新提取。
+    private var organizeSubtitle: String {
+        if !model.scheduleChatLogsAvailable {
+            return String(localized: "聊天记录已清理，需重新提取后才能整理")
+        }
+        return model.scheduleExtractChats
+            ? String(localized: "提取时必须整理并写入对应日历")
+            : String(localized: "分类、查重并写入对应日历")
+    }
+
+    /// 「整理写入的记录」圆形勾选键被禁用时的提示。
+    /// 勾选「提取聊天记录」时它随提取一并执行；取消提取后，聊天记录文件
+    /// 已被清理或从未提取过，则不能单独运行，需要先重新提取。
+    private var organizeHint: String? {
+        if model.scheduleExtractChats {
+            return String(localized: "提取时必须整理并写入对应日历")
+        }
+        if !model.scheduleChatLogsAvailable {
+            return String(localized: "需先勾选“提取聊天记录”并重新提取")
+        }
+        return nil
+    }
+
+    /// 微信 / QQ / 企业微信的勾选提示。提取时需要先选「提取聊天记录」；
+    /// 只整理上次留下的记录时，勾选「整理写入的记录」后也能筛选聊天软件。
+    private var chatAppHint: String? {
+        if model.scheduleCanChooseChatApps { return nil }
+        return model.scheduleChatLogsAvailable
+            ? String(localized: "需先勾选“提取聊天记录”或“整理写入的记录”")
+            : String(localized: "需先勾选“提取聊天记录”")
     }
 
     /// 只有「提取聊天记录」勾选时才允许改动「无人值守」；
@@ -77,7 +113,6 @@ struct ScheduleView: View {
                     title: String(localized: "无人值守"),
                     subtitle: String(localized: "后台提取，不打断前台操作"),
                     tint: CardPalette.indigo.color,
-                    forcedPalette: model.scheduleExtractChats ? nil : .gray,
                     accessory: {
                         Toggle("", isOn: unattendedBinding)
                             .labelsHidden().toggleStyle(CircleCheckToggleStyle())
@@ -85,10 +120,7 @@ struct ScheduleView: View {
                     },
                     footer: {
                         if !model.scheduleExtractChats {
-                            Text("需先勾选“提取聊天记录”")
-                                .font(.caption2)
-                                .foregroundStyle(.white.opacity(0.82))
-                                .lineLimit(1)
+                            TaskDependencyHint(String(localized: "需先勾选“提取聊天记录”"))
                         }
                     }
                 )
@@ -103,9 +135,13 @@ struct ScheduleView: View {
                     accessory: {
                         Toggle("", isOn: $model.extractWechat)
                             .labelsHidden().toggleStyle(CircleCheckToggleStyle())
-                            .disabled(!model.scheduleExtractChats)
+                            .disabled(!model.scheduleCanChooseChatApps)
                     },
-                    footer: { EmptyView() }
+                    footer: {
+                        if let hint = chatAppHint {
+                            TaskDependencyHint(hint)
+                        }
+                    }
                 )
             }
         case "qq":
@@ -118,9 +154,13 @@ struct ScheduleView: View {
                     accessory: {
                         Toggle("", isOn: $model.extractQQ)
                             .labelsHidden().toggleStyle(CircleCheckToggleStyle())
-                            .disabled(!model.scheduleExtractChats)
+                            .disabled(!model.scheduleCanChooseChatApps)
                     },
-                    footer: { EmptyView() }
+                    footer: {
+                        if let hint = chatAppHint {
+                            TaskDependencyHint(hint)
+                        }
+                    }
                 )
             }
         case "wecom":
@@ -133,9 +173,13 @@ struct ScheduleView: View {
                     accessory: {
                         Toggle("", isOn: $model.extractWecom)
                             .labelsHidden().toggleStyle(CircleCheckToggleStyle())
-                            .disabled(!model.scheduleExtractChats)
+                            .disabled(!model.scheduleCanChooseChatApps)
                     },
-                    footer: { EmptyView() }
+                    footer: {
+                        if let hint = chatAppHint {
+                            TaskDependencyHint(hint)
+                        }
+                    }
                 )
             }
         case "organize":
@@ -143,14 +187,18 @@ struct ScheduleView: View {
                 TaskCard(
                     icon: "calendar.badge.plus",
                     title: String(localized: "整理写入的记录"),
-                    subtitle: model.scheduleExtractChats ? String(localized: "提取时必须整理并写入对应日历") : String(localized: "分类、查重并写入对应日历"),
+                    subtitle: organizeSubtitle,
                     tint: CardPalette.green.color,
                     accessory: {
                         Toggle("", isOn: $model.scheduleOrganizeRecords)
                             .labelsHidden().toggleStyle(CircleCheckToggleStyle())
-                            .disabled(model.scheduleExtractChats)
+                            .disabled(model.scheduleExtractChats || !model.scheduleChatLogsAvailable)
                     },
-                    footer: { EmptyView() }
+                    footer: {
+                        if let hint = organizeHint {
+                            TaskDependencyHint(hint)
+                        }
+                    }
                 )
             }
         case "ai":
@@ -192,7 +240,11 @@ struct ScheduleView: View {
                         CardTimePicker(date: $model.scheduleDailyTime, width: 94)
                             .disabled(!model.scheduleDailyEnabled)
                     },
-                    footer: { EmptyView() }
+                    footer: {
+                        if !model.scheduleDailyEnabled {
+                            TaskDependencyHint(String(localized: "需先勾选“每日自动执行”"))
+                        }
+                    }
                 )
             }
         default:

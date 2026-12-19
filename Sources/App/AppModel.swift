@@ -5,6 +5,7 @@ import ApplicationServices
 import Combine
 import Foundation
 import IOKit
+import Network
 import Security
 import SwiftUI
 import UserNotifications
@@ -85,6 +86,9 @@ final class AppModel: ObservableObject {
     @Published var aiStatsError = ""
     @Published var aiStatsRefreshedAt: Date?
     @Published var cacheMessage = ""
+    @Published var chatLogCleanupMessage = ""
+    /// 是否还有上次提取留下的聊天文本；没有时不能单独运行「整理写入的记录」。
+    @Published private(set) var scheduleChatLogsAvailable = false
     @Published var runningCourseName: String?
     @Published var reportText = ""
     @Published var reportSelectedCourse = ""
@@ -110,6 +114,9 @@ final class AppModel: ObservableObject {
     private var adviceFailedAt: Date?
     /// 没有配置 key 时避免反复自动尝试；钥匙串弹出授权框由后台读取控制。
     private var adviceKeyRetryAfter: Date?
+    private var adviceNetworkMonitor: NWPathMonitor?
+    private var adviceNetworkWasSatisfied: Bool?
+    private var adviceWakeObservers: [NSObjectProtocol] = []
     /// 每个进程最多自动弹一次钥匙串授权框；之后只读内存缓存/静默读取。
     private var didPromptForKeychainForAdvice = false
     /// 已经写给桌面小组件的日程上下文指纹，避免每分钟重复写同一份快照。
@@ -225,7 +232,13 @@ final class AppModel: ObservableObject {
                 scheduleOrganizeRecords = true
             }
             // 「无人值守」依附于「提取聊天记录」：母卡取消勾选时子卡必须回到未勾选。
-            if !scheduleExtractChats { scheduleUnattended = false }
+            if !scheduleExtractChats {
+                scheduleUnattended = false
+                // 聊天记录文件被清理后，没有可单独整理的原文，不能保留悬空的勾选。
+                if !scheduleChatLogsAvailable && scheduleOrganizeRecords {
+                    scheduleOrganizeRecords = false
+                }
+            }
         }
     }
     /// 聊天窗口在后台提取：截图、点击、滚动都不激活聊天 App，也不改变前台窗口。
@@ -246,6 +259,8 @@ final class AppModel: ObservableObject {
         didSet {
             if scheduleExtractChats && !scheduleOrganizeRecords {
                 scheduleOrganizeRecords = true
+            } else if !scheduleExtractChats && !scheduleChatLogsAvailable && scheduleOrganizeRecords {
+                scheduleOrganizeRecords = false
             }
         }
     }
@@ -510,6 +525,7 @@ final class AppModel: ObservableObject {
             }
             defaults.set(true, forKey: "native_scheduleAIAnalysisOrderMigrated")
         }
+        refreshScheduleChatLogAvailability()
         if let savedURL = defaults.string(forKey: "native_courseImportURL"), !savedURL.isEmpty { courseImportURL = savedURL }
         // 钥匙串在 ad-hoc 重签后可能弹授权框；放到后台读，避免卡住启动。
         // 旧版本留下的账号/密码只清理一次，不再每次启动都访问钥匙串。
@@ -634,6 +650,10 @@ final class AppModel: ObservableObject {
         deadlineCheckTimer?.invalidate()
         if let scheduleActivationObserver {
             NotificationCenter.default.removeObserver(scheduleActivationObserver)
+        }
+        adviceNetworkMonitor?.cancel()
+        for observer in adviceWakeObservers {
+            NSWorkspace.shared.notificationCenter.removeObserver(observer)
         }
         if let dailyActivity { ProcessInfo.processInfo.endActivity(dailyActivity) }
     }
@@ -1020,6 +1040,11 @@ final class AppModel: ObservableObject {
     var scheduleActiveOrganizeRecords: Bool { scheduleRunning ? scheduleRunOrganizeRecords : scheduleOrganizeRecords }
     var scheduleActiveUnattended: Bool { scheduleRunning ? scheduleRunUnattended : scheduleUnattended }
     var scheduleActiveChatApps: [String] { scheduleRunning ? scheduleRunApps : selectedChatApps }
+    /// 可以勾选微信 / QQ / 企业微信的条件：会重新提取聊天记录，
+    /// 或者只整理上一次留下的记录（此时用来筛选要整理的聊天软件）。
+    var scheduleCanChooseChatApps: Bool {
+        scheduleExtractChats || (scheduleOrganizeRecords && scheduleChatLogsAvailable)
+    }
 
     /// 本次课程录入实际使用的范围与内容。
     var courseImportActiveScope: CourseImportScope {
@@ -1281,6 +1306,15 @@ final class AppModel: ObservableObject {
     /// 「使用Safari浏览器」：自动检索期间锁住；AI 讨论时保留选择权。
     var moocBrowserLocked: Bool { moocDiscover }
     var yktLocked: Bool { yktDiscover }
+    /// 任务卡右上角圆形勾选键被禁用时的提示文字；只禁用勾选键，不改变卡片颜色。
+    var moocLockedHint: String? {
+        if moocDiscover { return String(localized: "需先取消勾选“自动检索课程”") }
+        if aiDiscussion { return String(localized: "需先取消勾选“AI 讨论”") }
+        return nil
+    }
+    var yktLockedHint: String? {
+        yktDiscover ? String(localized: "需先取消勾选“自动检索课程”") : nil
+    }
 
     func setMoocDiscover(_ enabled: Bool) {
         guard enabled != moocDiscover else { return }
@@ -1625,9 +1659,11 @@ final class AppModel: ObservableObject {
                 guard AccessibilityPermission.trusted else {
                     return String(localized: "聊天提取需要辅助功能权限。请在“系统设置 → 隐私与安全性 → 辅助功能”中勾选“自动化指令”，然后重新运行。")
                 }
-                guard !selectedChatApps.isEmpty else {
-                    return String(localized: "请至少选择一个要提取的聊天软件。")
-                }
+            }
+            if (scheduleExtractChats || scheduleOrganizeRecords) && selectedChatApps.isEmpty {
+                return scheduleExtractChats
+                    ? String(localized: "请至少选择一个要提取的聊天软件。")
+                    : String(localized: "请至少选择一个要整理写入的聊天软件。")
             }
             guard siriHasDeepSeekKey() else { return siriMissingKeyMessage }
             guard startScheduleExtraction(skipIdle: true) else {
@@ -2570,6 +2606,45 @@ final class AppModel: ObservableObject {
             queue: .main) { [weak self] _ in
                 Task { @MainActor in self?.refreshScheduleBoardLive() }
             }
+        startAdviceRecoveryObservers()
+    }
+
+    /// 网络恢复或电脑从睡眠 / 锁屏回来时，不能等 5 分钟的失败冷却，
+    /// 也不能等下一个 30 分钟时间桶：立刻清掉重试门槛并重新请求。
+    /// 旧逻辑只靠 60 秒定时器和 WidgetKit 自己的时间线，网络刚恢复时
+    /// 主 App 被失败签名挡住、小组件被系统压到半小时后才重试，用户会
+    /// 在中午看到前一夜的建议。
+    private func startAdviceRecoveryObservers() {
+        if adviceNetworkMonitor == nil {
+            let monitor = NWPathMonitor()
+            monitor.pathUpdateHandler = { [weak self] path in
+                let satisfied = path.status == .satisfied
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    let wasSatisfied = self.adviceNetworkWasSatisfied
+                    self.adviceNetworkWasSatisfied = satisfied
+                    if satisfied, wasSatisfied == false {
+                        self.retryAdviceAfterConnectivityRecovery()
+                    }
+                }
+            }
+            monitor.start(queue: DispatchQueue(label: "com.automationcommands.advice-network"))
+            adviceNetworkMonitor = monitor
+        }
+        if adviceWakeObservers.isEmpty {
+            let center = NSWorkspace.shared.notificationCenter
+            for name in [NSWorkspace.didWakeNotification, NSWorkspace.screensDidWakeNotification] {
+                let observer = center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                    Task { @MainActor in self?.retryAdviceAfterConnectivityRecovery() }
+                }
+                adviceWakeObservers.append(observer)
+            }
+        }
+    }
+
+    private func retryAdviceAfterConnectivityRecovery() {
+        refreshScheduleBoardLive()
+        refreshAIAdviceIfNeeded(force: true, allowOutsideBoard: true)
     }
 
     /// 直接从系统日历读日程快照。窗口覆盖“过去 7 天 00:00 → 未来 60 天”
@@ -4593,6 +4668,12 @@ final class AppModel: ObservableObject {
             return false
         }
         guard !scheduleRunning else { return false }
+        // 没有提取过、或聊天记录文件已被清理时，「整理写入的记录」不能单独运行。
+        if !scheduleExtractChats && !ChatLogCleaner.hasRecords() {
+            refreshScheduleChatLogAvailability()
+            scheduleMessage = String(localized: "聊天记录文件已清理，无法单独运行“整理写入的记录”；请先勾选“提取聊天记录”重新提取。")
+            return false
+        }
         if scheduleExtractChats && !scheduleOrganizeRecords {
             scheduleOrganizeRecords = true
         }
@@ -4605,8 +4686,10 @@ final class AppModel: ObservableObject {
             scheduleMessage = String(localized: "请至少选择一个步骤。")
             return false
         }
-        if scheduleExtractChats && selectedChatApps.isEmpty {
-            scheduleMessage = String(localized: "请至少选择一个要提取的聊天软件。")
+        if (scheduleExtractChats || scheduleOrganizeRecords) && selectedChatApps.isEmpty {
+            scheduleMessage = scheduleExtractChats
+                ? String(localized: "请至少选择一个要提取的聊天软件。")
+                : String(localized: "请至少选择一个要整理写入的聊天软件。")
             return false
         }
         // 提取和整理都要 DeepSeek 解析报告；每日定时（dailyKey 非空）静默失败，
@@ -4622,6 +4705,7 @@ final class AppModel: ObservableObject {
         try? fm.createDirectory(atPath: logRoot, withIntermediateDirectories: true)
         if scheduleExtractChats {
             clearOldChatLogs()
+            refreshScheduleChatLogAvailability()
         }
         let runDir = logRoot + "/" + stamp.string(from: Date())
         let exportScript = PythonRuntime.script("export_chats.py", in: "Schedule")
@@ -4741,6 +4825,7 @@ final class AppModel: ObservableObject {
                 if let script = agentScript {
                     var args = [script.path]
                     if !outDir.isEmpty { args += ["--logs", outDir] }
+                    args += ["--apps", selectedApps.joined(separator: ",")]
                     if !doExtract { args.append("--organize-only") }
                     if aiAnalysis { args.append("--ai-analysis") }
                     let r = run(PythonRuntime.executable, args)
@@ -4753,6 +4838,7 @@ final class AppModel: ObservableObject {
                 self.stopProgressMonitor()
                 self.dailyRunKeyInProgress = nil
                 self.schedulePhase = .idle
+                self.refreshScheduleChatLogAvailability()
                 self.reloadScheduleReport()
                 self.reloadUpcomingExams()
                 let wasCancelled = self.scheduleCancelled
@@ -4957,6 +5043,39 @@ final class AppModel: ObservableObject {
             cacheMessage = String(format: String(localized: "已清理 %lld 项缓存，释放 %@。"), result.count, size)
         }
         refreshStatus()
+    }
+
+    // MARK: - 聊天记录清理
+
+    /// 重新检查聊天记录是否还在。清理后「整理写入的记录」卡片必须变为不可用，
+    /// 下一次提取成功（产生 transcript）后才会恢复可用。
+    func refreshScheduleChatLogAvailability() {
+        let available = ChatLogCleaner.hasRecords()
+        if scheduleChatLogsAvailable != available {
+            scheduleChatLogsAvailable = available
+        }
+        if !available && !scheduleExtractChats && scheduleOrganizeRecords {
+            scheduleOrganizeRecords = false
+        }
+    }
+
+    /// 设置 → 高级 → 清理聊天记录文件。只在确实没有日程提取在运行时执行。
+    func clearScheduleChatLogFiles() {
+        guard !scheduleRunning else {
+            chatLogCleanupMessage = String(localized: "聊天日程提取正在运行，请先等待完成或停止后再清理。")
+            return
+        }
+        let result = ChatLogCleaner.clear()
+        refreshScheduleChatLogAvailability()
+        if result.failedCount > 0 {
+            chatLogCleanupMessage = String(localized: "有聊天记录文件未能清理，请重试。")
+        } else if result.fileCount == 0 {
+            chatLogCleanupMessage = String(localized: "没有发现可清理的聊天记录文件。")
+        } else {
+            let size = ByteCountFormatter.string(fromByteCount: result.byteCount, countStyle: .file)
+            chatLogCleanupMessage = String(format: String(localized: "已清理 %lld 个聊天记录文件，释放 %@。"), result.fileCount, size)
+        }
+        logEvent(chatLogCleanupMessage)
     }
 
     private func save(_ value: Any, _ key: String) { defaults.set(value, forKey: key) }

@@ -32,10 +32,14 @@ extension PlatformView {
                     accessory: {
                         Toggle("", isOn: Binding(get: { model.yktUseSafari }, set: { model.yktUseSafari = $0 }))
                             .labelsHidden().toggleStyle(CircleCheckToggleStyle())
+                            .disabled(model.yktLocked)
                     },
-                    footer: { EmptyView() }
+                    footer: {
+                        if let hint = model.yktLockedHint {
+                            TaskDependencyHint(hint)
+                        }
+                    }
                 )
-                .disabled(model.yktLocked)
             }
         case "video":
             SearchableTask(title: String(localized: "自动播放视频"), subtitle: String(localized: "长江雨课堂 自动播放视频")) {
@@ -48,10 +52,14 @@ extension PlatformView {
                         Toggle("", isOn: Binding(get: { model.yktVideo }, set: { model.yktVideo = $0 }))
                             .labelsHidden()
                             .toggleStyle(CircleCheckToggleStyle())
+                            .disabled(model.yktLocked)
                     },
-                    footer: { EmptyView() }
+                    footer: {
+                        if let hint = model.yktLockedHint {
+                            TaskDependencyHint(hint)
+                        }
+                    }
                 )
-                .disabled(model.yktLocked)
             }
         case "speed":
             SearchableTask(title: String(localized: "视频倍速"), subtitle: String(localized: "长江雨课堂 倍速")) {
@@ -65,10 +73,14 @@ extension PlatformView {
                                        title: { speedLabel($0) },
                                        selection: Binding(get: { model.yktSpeed }, set: { model.yktSpeed = $0 }),
                                        width: 92)
+                            .disabled(model.yktLocked)
                     },
-                    footer: { EmptyView() }
+                    footer: {
+                        if let hint = model.yktLockedHint {
+                            TaskDependencyHint(hint)
+                        }
+                    }
                 )
-                .disabled(model.yktLocked)
             }
         default:
             EmptyView()

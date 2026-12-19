@@ -29,10 +29,14 @@ extension PlatformView {
                     accessory: {
                         Toggle("", isOn: Binding(get: { model.moocDiscover }, set: { model.setMoocDiscover($0) }))
                             .labelsHidden().toggleStyle(CircleCheckToggleStyle())
+                            .disabled(model.aiDiscussion)
                     },
-                    footer: { EmptyView() }
+                    footer: {
+                        if model.aiDiscussion {
+                            TaskDependencyHint(String(localized: "需先取消勾选“AI 讨论”"))
+                        }
+                    }
                 )
-                .disabled(model.aiDiscussion)
             }
         case "browser":
             SearchableTask(title: String(localized: "使用Safari浏览器"), subtitle: String(localized: "通过 Safari 执行自动化")) {
@@ -44,10 +48,14 @@ extension PlatformView {
                     accessory: {
                         Toggle("", isOn: Binding(get: { model.moocUseSafari }, set: { model.moocUseSafari = $0 }))
                             .labelsHidden().toggleStyle(CircleCheckToggleStyle())
+                            .disabled(model.moocBrowserLocked)
                     },
-                    footer: { EmptyView() }
+                    footer: {
+                        if model.moocBrowserLocked, let hint = model.moocLockedHint {
+                            TaskDependencyHint(hint)
+                        }
+                    }
                 )
-                .disabled(model.moocBrowserLocked)
             }
         case "video":
             SearchableTask(title: String(localized: "自动播放视频"), subtitle: String(localized: "按所选倍速播放 视频")) {
@@ -60,10 +68,14 @@ extension PlatformView {
                         Toggle("", isOn: Binding(get: { model.moocVideo }, set: { model.moocVideo = $0 }))
                             .labelsHidden()
                             .toggleStyle(CircleCheckToggleStyle())
+                            .disabled(model.moocLocked)
                     },
-                    footer: { EmptyView() }
+                    footer: {
+                        if let hint = model.moocLockedHint {
+                            TaskDependencyHint(hint)
+                        }
+                    }
                 )
-                .disabled(model.moocLocked)
             }
         case "doc":
             SearchableTask(title: String(localized: "自动浏览文档"), subtitle: String(localized: "自动浏览文档 翻页")) {
@@ -76,15 +88,18 @@ extension PlatformView {
                         Toggle("", isOn: Binding(get: { model.moocDoc }, set: { model.moocDoc = $0 }))
                             .labelsHidden()
                             .toggleStyle(CircleCheckToggleStyle())
+                            .disabled(model.moocLocked)
                     },
-                    footer: { EmptyView() }
+                    footer: {
+                        if let hint = model.moocLockedHint {
+                            TaskDependencyHint(hint)
+                        }
+                    }
                 )
-                .disabled(model.moocLocked)
             }
         case "speed":
             SearchableTask(title: String(localized: "视频倍速"), subtitle: String(localized: "慕课倍速")) {
                 SpeedCard(site: .mooc)
-                    .disabled(model.moocLocked)
             }
         case "ai":
             DiscussionCard()

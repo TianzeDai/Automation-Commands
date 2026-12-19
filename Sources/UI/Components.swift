@@ -642,6 +642,23 @@ struct AutomationProgressRow: View {
     }
 }
 
+/// 任务卡的依赖提示。只禁用并压暗右上角的圆形勾选键，
+/// 卡片本身始终保持原来的颜色。文字样式与「无人值守」依赖提示一致。
+struct TaskDependencyHint: View {
+    let text: String
+
+    init(_ text: String) {
+        self.text = text
+    }
+
+    var body: some View {
+        Text(text)
+            .font(.caption2)
+            .foregroundStyle(.white.opacity(0.82))
+            .lineLimit(1)
+    }
+}
+
 struct TaskCard<Accessory: View, Footer: View>: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.cardNamespace) private var cardNamespace
@@ -649,9 +666,6 @@ struct TaskCard<Accessory: View, Footer: View>: View {
     let title: String
     let subtitle: String
     let tint: Color
-    /// 由调用方强制覆盖卡片配色（例如依赖项未勾选时强制灰色），
-    /// 覆盖后仍然保留右键自定义图标/颜色的能力，只是当前状态不显示自定义色。
-    let forcedPalette: CardPalette?
     let style: TaskCardStyle
     let progress: TaskCardProgress?
     private let accessory: Accessory
@@ -662,7 +676,6 @@ struct TaskCard<Accessory: View, Footer: View>: View {
         title: String,
         subtitle: String,
         tint: Color,
-        forcedPalette: CardPalette? = nil,
         style: TaskCardStyle = .automatic,
         progress: TaskCardProgress? = nil,
         @ViewBuilder accessory: () -> Accessory,
@@ -672,7 +685,6 @@ struct TaskCard<Accessory: View, Footer: View>: View {
         self.title = title
         self.subtitle = subtitle
         self.tint = tint
-        self.forcedPalette = forcedPalette
         self.style = style
         self.progress = progress
         self.accessory = accessory()
@@ -682,17 +694,11 @@ struct TaskCard<Accessory: View, Footer: View>: View {
     private var appearanceKey: String { "\(cardNamespace).\(title)" }
     private var effectiveIcon: String { model.cardIcon(icon, key: appearanceKey) }
     private var effectiveTint: Color { model.cardTint(tint, key: appearanceKey) }
-    private var selectedPalette: CardPalette? {
-        if let forcedPalette { return forcedPalette }
-        return model.cardColors[appearanceKey].flatMap(CardPalette.stored)
-    }
     private var effectivePalette: CardPalette? {
-        if let forcedPalette { return forcedPalette }
-        return selectedPalette ?? CardPalette.matching(tint)
+        model.cardColors[appearanceKey].flatMap(CardPalette.stored) ?? CardPalette.matching(tint)
     }
     private var resolvedTint: Color {
-        if let forcedPalette { return forcedPalette.color }
-        return effectivePalette?.color ?? effectiveTint
+        effectivePalette?.color ?? effectiveTint
     }
 
     private var usesListStyle: Bool {
@@ -1058,10 +1064,14 @@ struct DiscussionCard: View {
                         .labelsHidden()
                         .toggleStyle(CircleCheckToggleStyle())
                     }
+                    .disabled(model.moocDiscover)
                 },
-                footer: { EmptyView() }
+                footer: {
+                    if model.moocDiscover {
+                        TaskDependencyHint(String(localized: "需先取消勾选“自动检索课程”"))
+                    }
+                }
             )
-            .disabled(model.moocDiscover)
         }
     }
 }
