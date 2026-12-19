@@ -523,3 +523,7 @@ cd automated-commands
 ## Dock 进度条
 
 自动化运行期间，Dock 图标下方会显示进度条。它不再自绘：进度交给 AppKit 的 `-[NSApplication _displayProgressNotification:isIndeterminate:]`，由 Dock 自己绘制 macOS 26/27 原生进度条（与系统下载/安装进度同一套 Liquid Glass 样式：胶囊轨道 + 浅色填充），位置、宽度、明暗都随系统。自动化结束（进度为 `nil`）时传给系统 `1.0`，Dock 收起进度条；下一次运行再自动出现。实现在 `DockProgress.swift`，只有系统没有该入口的极旧版本才退回自绘视图。
+
+## License
+
+本项目采用 [MIT License](./LICENSE) 开源。
