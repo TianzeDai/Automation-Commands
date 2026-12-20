@@ -36,16 +36,48 @@ enum SettingsTab: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
+/// 设置窗口所有分页切换（包括「去配置」跳转）共用同一个窗口缩放动画。
+let settingsWindowResizeAnimation = Animation.easeInOut(duration: 0.18)
+
 struct SettingsView: View {
     /// 当前分区由 `AppModel` 持有：没有密钥时的「去配置」可以直接切到 AI 页。
     @EnvironmentObject private var model: AppModel
 
     private let windowWidth: CGFloat = 760
-    private let maximumHeight: CGFloat = 620
-    private let minimumHeight: CGFloat = 160
+    /// 「自动化项目」是唯一不按内容自动调整的分页：它按已安装项目拼接，
+    /// 内容最长，固定高度后在 grouped Form 里滚动。
+    private let automationTabHeight: CGFloat = 620
 
     var body: some View {
-        TabView(selection: $model.settingsTab) {
+        Group {
+            if model.settingsTab == .automation {
+                // 这一页不参与内容自适应：固定高度，Form 保持原生滚动。
+                tabs
+                    .frame(width: windowWidth, height: automationTabHeight)
+            } else {
+                // 其余分页按当前内容收紧窗口；内容变化时窗口也会跟着贴合。
+                tabs
+                    .frame(width: windowWidth)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .windowResizeAnchor(.top)
+        .background(Color.settingsBackground)
+    }
+
+    /// 手动切换分页和「去配置」跳转都走同一个动画事务，
+    /// 由 SwiftUI 在 macOS 27 里把内容尺寸变化与窗口缩放同步起来。
+    private var tabSelection: Binding<SettingsTab> {
+        Binding(
+            get: { model.settingsTab },
+            set: { tab in
+                withAnimation(settingsWindowResizeAnimation) { model.settingsTab = tab }
+            }
+        )
+    }
+
+    private var tabs: some View {
+        TabView(selection: tabSelection) {
             pane(.general, title: String(localized: "通用"), icon: "gearshape") {
                 GeneralSettingsPane()
             }
@@ -61,24 +93,6 @@ struct SettingsView: View {
             pane(.advanced, title: String(localized: "高级"), icon: "slider.horizontal.3") {
                 AdvancedSettingsPane()
             }
-        }
-        .frame(width: windowWidth, height: windowHeight)
-        .windowResizeAnchor(.top)
-        .background(Color.settingsBackground)
-        .animation(.easeInOut(duration: 0.18), value: windowHeight)
-    }
-
-    private var windowHeight: CGFloat {
-        min(max(fallbackHeight, minimumHeight), maximumHeight)
-    }
-
-    private var fallbackHeight: CGFloat {
-        switch model.settingsTab {
-        case .general: return 300
-        case .automation: return maximumHeight
-        case .ai: return 470
-        case .permissions: return 280
-        case .advanced: return 180
         }
     }
 
@@ -502,79 +516,127 @@ struct AISettingsPane: View {
     var body: some View {
         Group {
             SettingsSection(String(localized: "API 密钥"),
-                            footer: String(localized: "仅保存在本机钥匙串。")) {
-                SecureField("DeepSeek API 密钥", text: $model.deepSeekKeyDraft, prompt: Text("sk-…"))
-                SettingsDivider()
-                SettingsActionRow {
-                    if model.hasDeepSeekKey {
-                        Button("移除密钥", role: .destructive) {
-                            model.removeDeepSeekKey()
+                            footer: model.aiDisabled ? nil : String(localized: "仅保存在本机钥匙串。")) {
+                SettingsRow(String(localized: "启用 AI 调用")) {
+                    Toggle("", isOn: Binding(
+                        get: { !model.aiDisabled },
+                        set: { model.aiDisabled = !$0 }
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                }
+                if !model.aiDisabled {
+                    SettingsDivider()
+                    SecureField("DeepSeek API 密钥", text: $model.deepSeekKeyDraft, prompt: Text("sk-…"))
+                    SettingsDivider()
+                    SettingsActionRow {
+                        if model.hasDeepSeekKey {
+                            Button("移除密钥", role: .destructive) {
+                                model.removeDeepSeekKey()
+                            }
+                            .buttonStyle(.bordered)
+                        }
+                        Button("测试连接") {
+                            model.testDeepSeekKey()
                         }
                         .buttonStyle(.bordered)
+                        .disabled(model.aiTesting)
+                        if model.aiTesting {
+                            ProgressView().controlSize(.small)
+                        }
+                        Spacer()
+                        Button("保存") {
+                            model.saveDeepSeekKey()
+                        }
+                        .buttonStyle(.borderedProminent)
                     }
-                    Button("测试连接") {
-                        model.testDeepSeekKey()
+                    if !model.aiTestMessage.isEmpty {
+                        SettingsDivider()
+                        SettingsNoteRow(text: model.aiTestMessage)
                     }
-                    .buttonStyle(.bordered)
-                    .disabled(model.aiTesting)
-                    if model.aiTesting {
-                        ProgressView().controlSize(.small)
-                    }
-                    Spacer()
-                    Button("保存") {
-                        model.saveDeepSeekKey()
-                    }
-                    .buttonStyle(.borderedProminent)
-                }
-                if !model.aiTestMessage.isEmpty {
-                    SettingsDivider()
-                    SettingsNoteRow(text: model.aiTestMessage)
                 }
             }
 
-            SettingsSection(String(localized: "用量与余额"),
-                            footer: String(localized: "用量按本机调用记录统计；余额来自 DeepSeek 官方接口。")) {
-                SettingsRow(String(localized: "今日用量")) {
-                    usageValue
-                }
-                SettingsDivider()
-                SettingsRow(String(localized: "今日消耗")) {
-                    costValue
-                }
-                SettingsDivider()
-                SettingsRow(String(localized: "账户余额")) {
-                    balanceValue
-                }
-                if let balance = model.aiBalance, !balance.available {
+            if !model.aiDisabled {
+                SettingsSection(String(localized: "用量与余额"),
+                                footer: String(localized: "用量按本机调用记录统计；余额来自 DeepSeek 官方接口。")) {
+                    SettingsRow(String(localized: "今日用量")) {
+                        usageValue
+                    }
                     SettingsDivider()
-                    SettingsNoteRow(text: String(localized: "账户余额不足，AI 调用可能失败。"), tint: .orange)
-                }
-                SettingsDivider()
-                SettingsActionRow {
-                    if let at = model.aiStatsRefreshedAt {
-                        Text(String(format: String(localized: "更新于 %@"),
-                                    at.formatted(date: .omitted, time: .shortened)))
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
+                    SettingsRow(String(localized: "今日消耗")) {
+                        costValue
                     }
-                    Spacer(minLength: 0)
-                    Button("刷新") {
-                        model.refreshAIStats()
-                    }
-                    .buttonStyle(.bordered)
-                    .disabled(model.aiStatsLoading)
-                    Button("充值…") {
-                        model.openDeepSeekTopUp()
-                    }
-                    .buttonStyle(.bordered)
-                }
-                if !model.aiStatsError.isEmpty {
                     SettingsDivider()
-                    SettingsNoteRow(text: model.aiStatsError, tint: .orange)
+                    SettingsRow(String(localized: "账户余额")) {
+                        balanceValue
+                    }
+                    if let balance = model.aiBalance, !balance.available {
+                        SettingsDivider()
+                        SettingsNoteRow(text: String(localized: "账户余额不足，AI 调用可能失败。"), tint: .orange)
+                    }
+                    SettingsDivider()
+                    SettingsActionRow {
+                        if let at = model.aiStatsRefreshedAt {
+                            Text(String(format: String(localized: "更新于 %@"),
+                                        at.formatted(date: .omitted, time: .shortened)))
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: 0)
+                        Button("刷新") {
+                            model.refreshAIStats()
+                        }
+                        .buttonStyle(.bordered)
+                        .disabled(model.aiStatsLoading)
+                        Button("充值…") {
+                            model.openDeepSeekTopUp()
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                    if !model.aiStatsError.isEmpty {
+                        SettingsDivider()
+                        SettingsNoteRow(text: model.aiStatsError, tint: .orange)
+                    }
+                }
+
+                SettingsSection(String(localized: "限额"),
+                                footer: String(localized: "到达每日消耗上限后，日程建议不再自动更新；运行需要 AI 的自动化或手动刷新日程建议时会先确认。")) {
+                    SettingsRow(String(localized: "设置每日限额")) {
+                        Toggle("", isOn: $model.aiDailyLimitEnabled)
+                            .labelsHidden()
+                            .toggleStyle(.switch)
+                    }
+                    if model.aiDailyLimitEnabled {
+                        SettingsDivider()
+                        SettingsRow(String(localized: "每日消耗上限"),
+                                    subtitle: String(format: String(localized: "今日已消耗 %@；每天 0 点重置。"),
+                                                     AIUsageFormat.cost(model.aiUsage.costCNY))) {
+                            HStack(spacing: 4) {
+                                Text("¥")
+                                    .foregroundStyle(.secondary)
+                                TextField("1.00", value: $model.aiDailyCostLimit,
+                                          format: .number.precision(.fractionLength(2)))
+                                    .labelsHidden()
+                                    .multilineTextAlignment(.trailing)
+                                    .frame(width: 96)
+                                    .accessibilityLabel(String(localized: "每日消耗上限"))
+                            }
+                        }
+                    }
+                    SettingsDivider()
+                    SettingsRow(String(localized: "降低 AI 调用次数"),
+                                subtitle: String(localized: "开启后，日程建议每 3 小时最多更新一次（仅联网且唤醒时）；聊天日程提取的“AI分析”不可勾选。")) {
+                        Toggle("", isOn: $model.aiReducedFrequency)
+                            .labelsHidden()
+                            .toggleStyle(.switch)
+                    }
                 }
             }
         }
-        .task { model.refreshAIStats() }
+        .task(id: model.aiDisabled) {
+            if !model.aiDisabled { model.refreshAIStats() }
+        }
     }
 
     @ViewBuilder

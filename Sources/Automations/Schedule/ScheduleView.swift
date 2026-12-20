@@ -211,8 +211,15 @@ struct ScheduleView: View {
                     accessory: {
                         Toggle("", isOn: $model.scheduleAIAnalysis)
                             .labelsHidden().toggleStyle(CircleCheckToggleStyle())
+                            .disabled(model.aiDisabled || model.aiReducedFrequency)
                     },
-                    footer: { EmptyView() }
+                    footer: {
+                        if model.aiDisabled {
+                            TaskDependencyHint(String(localized: "已关闭“启用 AI 调用”，不可勾选"))
+                        } else if model.aiReducedFrequency {
+                            TaskDependencyHint(String(localized: "已开启“降低 AI 调用次数”，不可勾选"))
+                        }
+                    }
                 )
             }
         case "daily":

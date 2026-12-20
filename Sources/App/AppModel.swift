@@ -85,6 +85,40 @@ final class AppModel: ObservableObject {
     @Published var aiStatsLoading = false
     @Published var aiStatsError = ""
     @Published var aiStatsRefreshedAt: Date?
+    /// AI 设置最上方「API 密钥」分区的第一项「启用 AI 调用」。
+    /// 关闭后彻底不再请求 DeepSeek，AI 设置页也只保留这个开关。
+    @Published var aiDisabled = false {
+        didSet {
+            save(aiDisabled, "native_aiDisabled")
+            if aiDisabled, scheduleAIAnalysis { scheduleAIAnalysis = false }
+            syncWidgetAIControl()
+        }
+    }
+    /// 「限额」里的「设置每日限额」开关；关闭时不设限。
+    @Published var aiDailyLimitEnabled = false {
+        didSet {
+            save(aiDailyLimitEnabled, "native_aiDailyLimitEnabled")
+            syncWidgetAIControl()
+        }
+    }
+    /// 每日消耗上限（人民币，按本机用量台账估算）。只有打开
+    /// `aiDailyLimitEnabled` 后才参与判断；0 也是一个真实的上限。
+    @Published var aiDailyCostLimit = 1.0 {
+        didSet {
+            if aiDailyCostLimit < 0 { aiDailyCostLimit = 0; return }
+            save(aiDailyCostLimit, "native_aiDailyCostLimit")
+            syncWidgetAIControl()
+        }
+    }
+    /// 「降低 AI 调用次数」：日程建议每 3 小时最多更新一次，
+    /// 聊天日程提取的「AI分析」卡片不可勾选。
+    @Published var aiReducedFrequency = false {
+        didSet {
+            save(aiReducedFrequency, "native_aiReducedFrequency")
+            if aiReducedFrequency, scheduleAIAnalysis { scheduleAIAnalysis = false }
+            syncWidgetAIControl()
+        }
+    }
     @Published var cacheMessage = ""
     @Published var chatLogCleanupMessage = ""
     /// 是否还有上次提取留下的聊天文本；没有时不能单独运行「整理写入的记录」。
@@ -450,6 +484,13 @@ final class AppModel: ObservableObject {
         }
         hasDeepSeekKey = defaults.bool(forKey: "native_hasDeepSeekKey")
         aiUsage = AIUsageLedger.today()
+        syncWidgetAIControl()
+        aiDisabled = defaults.bool(forKey: "native_aiDisabled")
+        aiDailyLimitEnabled = defaults.bool(forKey: "native_aiDailyLimitEnabled")
+        aiDailyCostLimit = max(0, defaults.object(forKey: "native_aiDailyCostLimit") as? Double ?? 1.0)
+        defaults.removeObject(forKey: "native_aiDailyTokenLimit")
+        aiReducedFrequency = defaults.bool(forKey: "native_aiReducedFrequency")
+        syncWidgetAIControl()
         scheduleDailyEnabled = defaults.bool(forKey: "native_scheduleDailyEnabled")
         automationOrder = Self.normalizeOrder(defaults.stringArray(forKey: "native_automationOrder"), fallback: ["mooc", "yuketang", "schedule", "courseImport"])
         sidebarOrder = defaults.stringArray(forKey: "native_sidebarOrder") ?? []
@@ -485,6 +526,9 @@ final class AppModel: ObservableObject {
         if let v = defaults.object(forKey: "native_extractWecom") as? Bool { extractWecom = v }
         if defaults.object(forKey: "native_scheduleUnattended") as? Bool == true { scheduleUnattended = true }
         if defaults.object(forKey: "native_scheduleAIAnalysis") as? Bool == true { scheduleAIAnalysis = true }
+        if (aiDisabled || aiReducedFrequency) && scheduleAIAnalysis {
+            scheduleAIAnalysis = false
+        }
         if let t = defaults.object(forKey: "native_scheduleDailyTime") as? Double {
             scheduleDailyTime = Date(timeIntervalSince1970: t)
         }
@@ -1533,16 +1577,16 @@ final class AppModel: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in self?.refreshStatus() }
     }
 
-    func start(site explicitSite: Site? = nil) {
+    func start(site explicitSite: Site? = nil, interactive: Bool = true) {
         // 只有页面工具栏上的通用运行键按“当前页面”决定运行谁；
         // 显式指定平台（监视器卡片、Siri）不能再被当前选中的页面带偏。
         if explicitSite == nil {
             if selection == .schedule {
-                startScheduleExtraction(skipIdle: true)
+                startScheduleExtraction(skipIdle: true, interactive: interactive)
                 return
             }
             if selection == .courseImport {
-                startCourseImport()
+                startCourseImport(interactive: interactive)
                 return
             }
         }
@@ -1564,6 +1608,8 @@ final class AppModel: ObservableObject {
         // 「AI 讨论」是慕课卡片上的选项，只在运行慕课时生效；
         // 显式运行雨课堂（尤其是从监视器或 Siri）不能被它拦住。
         if aiDiscussion && site == .mooc {
+            guard requireAIUsagePermit(for: String(localized: "AI 讨论"),
+                                       interactive: interactive) else { return }
             startDiscussion()
             return
         }
@@ -1630,6 +1676,7 @@ final class AppModel: ObservableObject {
             if !discovering {
                 if site == .mooc && aiDiscussion {
                     guard siriHasDeepSeekKey() else { return siriMissingKeyMessage }
+                    if let blocked = aiUsageBlockedMessage() { return blocked }
                 }
                 guard let course = course(for: site) else {
                     return site == .mooc
@@ -1649,7 +1696,7 @@ final class AppModel: ObservableObject {
                     }
                 }
             }
-            start(site: site)
+            start(site: site, interactive: false)
             return nil
         case "schedule":
             guard scheduleExtractChats || scheduleOrganizeRecords else {
@@ -1666,7 +1713,8 @@ final class AppModel: ObservableObject {
                     : String(localized: "请至少选择一个要整理写入的聊天软件。")
             }
             guard siriHasDeepSeekKey() else { return siriMissingKeyMessage }
-            guard startScheduleExtraction(skipIdle: true) else {
+            if let blocked = aiUsageBlockedMessage() { return blocked }
+            guard startScheduleExtraction(skipIdle: true, interactive: false) else {
                 return String(localized: "没有开始运行。请打开“自动化指令”查看具体原因。")
             }
             return nil
@@ -1691,11 +1739,12 @@ final class AppModel: ObservableObject {
                         return String(localized: "请先在设置里填写有效的考试页面网址。")
                     }
                 }
+                if let blocked = aiUsageBlockedMessage() { return blocked }
             }
             guard PythonRuntime.script("course_importer.py", in: "CourseImport") != nil else {
                 return String(localized: "找不到课程录入脚本。")
             }
-            startCourseImport()
+            startCourseImport(interactive: false)
             guard courseImportRunning else {
                 return String(localized: "没有开始运行。请打开“自动化指令”查看具体原因。")
             }
@@ -1981,6 +2030,7 @@ final class AppModel: ObservableObject {
     func startAILookup(_ item: ScheduleEntry) {
         guard aiLookupItemID == nil else { return }
         guard requireDeepSeekKey(for: String(localized: "AI 再审核")) else { return }
+        guard requireAIUsagePermit(for: String(localized: "AI 再审核")) else { return }
         guard !scheduleRunning else {
             aiLookupMessage = String(localized: "聊天日程提取正在运行，请稍后再试。")
             aiLookupNotice = aiLookupMessage
@@ -2071,6 +2121,7 @@ final class AppModel: ObservableObject {
     func startExamAILookup(_ exam: UpcomingExam) {
         guard aiLookupItemID == nil else { return }
         guard requireDeepSeekKey(for: String(localized: "AI 再审核")) else { return }
+        guard requireAIUsagePermit(for: String(localized: "AI 再审核")) else { return }
         guard !scheduleRunning else {
             aiLookupMessage = String(localized: "聊天日程提取正在运行，请稍后再试。")
             return
@@ -2538,10 +2589,19 @@ final class AppModel: ObservableObject {
         (scheduleReport?.skipped ?? []).filter(\.isVoluntaryEntry)
     }
 
-    /// 手动刷新（工具栏刷新键）：重读报告文件与系统日历，并刷新重要事项。
+    /// 进入看板 / 自动刷新：重读报告文件与系统日历，并刷新重要事项。
+    /// 日程建议由 `reloadLiveScheduleEntries` 的自动规则决定是否更新。
     func refreshScheduleBoard() {
         reloadScheduleReport()
         reloadLiveScheduleEntries()
+        reloadUpcomingExams()
+    }
+
+    /// 工具栏刷新键：手动重读报告、系统日历和重要事项，并要求最新 AI 建议。
+    /// 到达每日用量上限时会先弹原生确认框，点「仍要运行」才会继续请求。
+    func manualRefreshScheduleBoard() {
+        reloadScheduleReport()
+        reloadLiveScheduleEntries(adviceForce: true, adviceInteractive: true)
         reloadUpcomingExams()
     }
 
@@ -2549,8 +2609,19 @@ final class AppModel: ObservableObject {
     /// 即使当前不在日程页面也要读取，因为截止通知和逾期标题不依赖页面。
     /// 静默进行：报告文件没变就不重新解码，也不会反复弹失败通知。
     func refreshScheduleBoardLive() {
+        syncAIUsageSnapshot()
         reloadScheduleReportIfChanged()
         reloadLiveScheduleEntries()
+    }
+
+    /// 各 Python 自动化也会写 AI 用量台账；每分钟刷新时同步一次，
+    /// 既让设置页的「今日用量」跟上，也刷新小组件的每日限额状态。
+    private func syncAIUsageSnapshot() {
+        let latest = AIUsageLedger.today()
+        if latest.requests != aiUsage.requests || latest.totalTokens != aiUsage.totalTokens {
+            aiUsage = latest
+        }
+        syncWidgetAIControl()
     }
 
     /// One-time cleanup of old event notes written by earlier versions.
@@ -2644,14 +2715,19 @@ final class AppModel: ObservableObject {
 
     private func retryAdviceAfterConnectivityRecovery() {
         refreshScheduleBoardLive()
-        refreshAIAdviceIfNeeded(force: true, allowOutsideBoard: true)
+        // 「降低 AI 调用次数」时不能每次联网/唤醒都强行刷新，
+        // 由 3 小时时间桶和最后生成时间共同限流。
+        if !aiReducedFrequency {
+            refreshAIAdviceIfNeeded(force: true, allowOutsideBoard: true)
+        }
     }
 
     /// 直接从系统日历读日程快照。窗口覆盖“过去 7 天 00:00 → 未来 60 天”
     /// （过去 7 天供 AI「建议」分析使用；完结标记只列未来 DDL）；
     /// 报告里若还有更远的「已创建/已更新」日程，就再延到它们之后，
     /// 保证看板会显示的每一条都能在日历里核对到。
-    func reloadLiveScheduleEntries() {
+    func reloadLiveScheduleEntries(adviceForce: Bool = false,
+                                   adviceInteractive: Bool = false) {
         guard !liveScheduleLoading else { return }
         liveScheduleLoading = true
         let calendar = Calendar.current
@@ -2705,7 +2781,9 @@ final class AppModel: ObservableObject {
                 self.liveScheduleUpdatedAt = Date()
                 self.syncDDLStatusTitles()
                 self.syncWidgetDeadlineSnapshot()
-                self.refreshAIAdviceIfNeeded(allowOutsideBoard: true)
+                self.refreshAIAdviceIfNeeded(force: adviceForce,
+                                             allowOutsideBoard: true,
+                                             interactive: adviceInteractive)
                 self.scheduleDeadlineNotifications()
                 self.finishLiveScheduleWaiters()
             }
@@ -2990,14 +3068,12 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// 建议会随具体时刻变化。按 30 分钟分桶缓存，桶切换时自动重新分析。
+    /// 建议会随具体时刻变化。普通模式按 30 分钟分桶缓存，
+    /// 「降低 AI 调用次数」开启后按 3 小时分桶，并在生成时间上再做一次 3 小时限流。
     private func adviceTimeBucket(_ date: Date) -> String {
-        let components = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute],
-                                                         from: date)
-        let minute = ((components.minute ?? 0) / 30) * 30
-        return String(format: "%04d-%02d-%02d %02d:%02d",
-                      components.year ?? 0, components.month ?? 0, components.day ?? 0,
-                      components.hour ?? 0, minute)
+        // 普通模式 30 分钟一个桶；「降低 AI 调用次数」开启后改为 3 小时一个桶，
+        // 桌面小组件的签名也使用同一个函数，避免两边对「是否最新」判断不一致。
+        AIAdviceWidgetSupport.timeBucket(date, reducedFrequency: aiReducedFrequency)
     }
 
     private func adviceSignature(for entries: [ScheduleEntry], now: Date = Date()) -> String {
@@ -3052,6 +3128,7 @@ final class AppModel: ObservableObject {
     func refreshAIAdviceIfNeeded(force: Bool = false,
                                  allowOutsideBoard: Bool = false,
                                  allowKeychainPrompt: Bool = true,
+                                 interactive: Bool = false,
                                  completion: ((AIAdviceContent?, String?) -> Void)? = nil) {
         if let completion { adviceCompletionWaiters.append(completion) }
         if force { adviceKeyRetryAfter = nil }
@@ -3084,6 +3161,31 @@ final class AppModel: ObservableObject {
         if !force, let retryAfter = adviceKeyRetryAfter, Date() < retryAfter {
             finishAdviceWaiters(content: adviceContent, error: adviceError)
             return
+        }
+        if aiDisabled {
+            finishAdviceWaiters(content: adviceContent,
+                                error: String(localized: "AI 功能已禁用"))
+            return
+        }
+        if aiReducedFrequency, !force {
+            // 低调用模式：从最后一次成功生成算起，至少间隔 3 小时才再请求。
+            // 只在联网并且系统唤醒（定时器 / 唤醒观察者）时运行。
+            if let generatedAt = adviceContent?.generatedAt,
+               let generated = AIAdviceWidgetSupport.parseDate(generatedAt),
+               now.timeIntervalSince(generated) < AIAdviceWidgetSupport.reducedFrequencyInterval {
+                finishAdviceWaiters(content: adviceContent, error: nil)
+                return
+            }
+            if adviceNetworkWasSatisfied == false {
+                finishAdviceWaiters(content: adviceContent, error: adviceError)
+                return
+            }
+        }
+        if aiDailyLimitReached {
+            guard interactive, requireAIUsagePermit(for: String(localized: "日程建议")) else {
+                finishAdviceWaiters(content: adviceContent, error: adviceError)
+                return
+            }
         }
         adviceLoading = true
         adviceError = nil
@@ -3197,6 +3299,7 @@ final class AppModel: ObservableObject {
                                          model: root["model"] as? String ?? "deepseek-chat",
                                          usage: usage)
                     self.aiUsage = AIUsageLedger.today()
+                    self.syncWidgetAIControl()
                 }
                 guard let choices = root["choices"] as? [[String: Any]],
                       let message = choices.first?["message"] as? [String: Any],
@@ -3916,7 +4019,8 @@ final class AppModel: ObservableObject {
         guard courseImportLastWeek != weekKey else { return }
         courseImportLastWeek = weekKey
         defaults.set(weekKey, forKey: "native_courseImportLastWeek")
-        startCourseImport()
+        // 后台定时执行：到达上限或已禁用 AI 时静默跳过，不弹确认框。
+        startCourseImport(interactive: false)
     }
 
     private func startCourseImportProgressMonitor(path: String) {
@@ -4318,7 +4422,7 @@ final class AppModel: ObservableObject {
         courseImportUseAI = enabled
     }
 
-    func startCourseImport() {
+    func startCourseImport(interactive: Bool = true) {
         guard !isBusy else {
             rejectCourseImport(String(localized: "已有自动化正在运行，请先停止。"))
             return
@@ -4355,6 +4459,8 @@ final class AppModel: ObservableObject {
                     return
                 }
             }
+            guard requireAIUsagePermit(for: String(localized: "AI 识别网页"),
+                                       interactive: interactive) else { return }
         }
         guard let script = PythonRuntime.script("course_importer.py", in: "CourseImport") else {
             rejectCourseImport(String(localized: "找不到课程录入脚本。"))
@@ -4657,7 +4763,8 @@ final class AppModel: ObservableObject {
     }
 
     @discardableResult
-    func startScheduleExtraction(dailyKey: String? = nil, skipIdle: Bool = false) -> Bool {
+    func startScheduleExtraction(dailyKey: String? = nil, skipIdle: Bool = false,
+                                 interactive: Bool = true) -> Bool {
         if skipIdle {
             delayedScheduleWorkItem?.cancel()
             delayedScheduleWorkItem = nil
@@ -4696,6 +4803,11 @@ final class AppModel: ObservableObject {
         // 只有用户自己点运行时才弹「去配置」。
         if dailyKey == nil,
            !requireDeepSeekKey(for: String(localized: "聊天日程提取")) {
+            return false
+        }
+        // 每日定时 / 无人值守静默跳过；用户手动运行才弹「仍要运行」确认框。
+        guard requireAIUsagePermit(for: String(localized: "聊天日程提取"),
+                                   interactive: interactive && dailyKey == nil) else {
             return false
         }
         scheduleResumeApplication = NSWorkspace.shared.frontmostApplication
@@ -4913,6 +5025,7 @@ final class AppModel: ObservableObject {
             aiTestMessage = String(localized: "请先输入 API key。")
             return
         }
+        guard requireAIUsagePermit(for: String(localized: "AI 连接测试")) else { return }
         aiTesting = true
         aiTestMessage = String(localized: "正在连接 DeepSeek…")
         var request = URLRequest(url: URL(string: "https://api.deepseek.com/chat/completions")!)
@@ -4943,6 +5056,7 @@ final class AppModel: ObservableObject {
                                              model: obj["model"] as? String ?? "deepseek-chat",
                                              usage: usage)
                         self.aiUsage = AIUsageLedger.today()
+                        self.syncWidgetAIControl()
                     }
                     if obj["choices"] != nil {
                         self.hasDeepSeekKey = true
@@ -4967,6 +5081,7 @@ final class AppModel: ObservableObject {
     /// 汇总本机今日用量，并向 DeepSeek 查询账户余额。
     func refreshAIStats() {
         aiUsage = AIUsageLedger.today()
+        syncWidgetAIControl()
         guard let key = KeychainStore.read(), !key.isEmpty else {
             aiBalance = nil
             aiStatsError = ""
@@ -4987,6 +5102,7 @@ final class AppModel: ObservableObject {
                 self.aiStatsLoading = false
                 guard self.hasDeepSeekKey else { return }
                 self.aiUsage = AIUsageLedger.today()
+                self.syncWidgetAIControl()
                 if let error {
                     self.aiStatsError = String(format: String(localized: "余额获取失败：%@"), error.localizedDescription)
                     return

@@ -101,12 +101,38 @@ struct AdviceWidgetProvider: TimelineProvider {
         let now = Date()
         let deadlines = AIAdviceCache.loadWidgetDeadlines()
         let input = AIAdviceCache.loadWidgetAdviceInput()
-        let expectedSignature = input.map { AIAdviceWidgetSupport.adviceSignature(for: $0, now: now) }
+        let control = AIAdviceCache.loadWidgetAIControl()
+        let enabled = control?.enabled ?? true
+        let reduced = control?.reducedFrequency ?? false
+        let dailyLimitReached = control?.dailyLimitReached ?? false
+        let expectedSignature = input.map {
+            AIAdviceWidgetSupport.adviceSignature(for: $0, now: now, reducedFrequency: reduced)
+        }
 
-        if let current = currentContent(now: now, signature: expectedSignature) {
-            let entry = AdviceWidgetEntry(date: now, content: current, deadlines: deadlines)
+        // 「启用 AI 调用」关闭或今天已到用量上限：不再请求 DeepSeek，
+        // 只回退到最后一份建议；主 App 重新开启或跨天时会刷新时间线。
+        if !enabled || dailyLimitReached {
+            let entry = AdviceWidgetEntry(date: now, content: latestContent(), deadlines: deadlines)
             completion(Timeline(entries: [entry], policy: .after(nextBucket(after: now))))
             return
+        }
+
+        if let current = currentContent(now: now, signature: expectedSignature, reducedFrequency: reduced) {
+            let entry = AdviceWidgetEntry(date: now, content: current, deadlines: deadlines)
+            let next = reduced ? reducedRefreshDate(after: now, content: current) : nextBucket(after: now)
+            completion(Timeline(entries: [entry], policy: .after(next)))
+            return
+        }
+
+        // 「降低 AI 调用次数」：日程变化也不能提前请求，从上次生成起至少隔 3 小时。
+        if reduced, let latest = latestContent() {
+            let due = generatedAt(latest)
+                .addingTimeInterval(AIAdviceWidgetSupport.reducedFrequencyInterval)
+            if now < due {
+                let entry = AdviceWidgetEntry(date: now, content: latest, deadlines: deadlines)
+                completion(Timeline(entries: [entry], policy: .after(due)))
+                return
+            }
         }
 
         guard let input, let expectedSignature,
@@ -122,21 +148,32 @@ struct AdviceWidgetProvider: TimelineProvider {
             let entry = AdviceWidgetEntry(date: now,
                                           content: content ?? self.latestContent(),
                                           deadlines: deadlines)
-            let next = content == nil ? now.addingTimeInterval(10 * 60) : nextBucket(after: now)
+            let next: Date
+            if content == nil {
+                next = now.addingTimeInterval(10 * 60)
+            } else if reduced {
+                next = now.addingTimeInterval(AIAdviceWidgetSupport.reducedFrequencyInterval)
+            } else {
+                next = self.nextBucket(after: now)
+            }
             completion(Timeline(entries: [entry], policy: .after(next)))
         }
     }
 
     /// 与最后一次写入的日程上下文处于同一时间桶、同一签名，或没有上下文时
-    /// 处于当前 30 分钟桶，才算“已经是最新建议”。
-    private func currentContent(now: Date, signature: String?) -> AIAdviceContent? {
+    /// 处于当前 30 分钟桶（或 3 小时限流模式下距生成不足 3 小时），才算“已经是最新建议”。
+    private func currentContent(now: Date, signature: String?,
+                                reducedFrequency: Bool = false) -> AIAdviceContent? {
         let candidates = [AIAdviceCache.loadWidgetSnapshot(), WidgetAdviceLocalCache.load()]
             .compactMap { $0 }
         if let signature {
             return candidates.filter { $0.windowSignature == signature }
                 .max(by: { generatedAt($0) < generatedAt($1) })
         }
-        return candidates.filter { AIAdviceWidgetSupport.isCurrentBucket($0.generatedAt, now: now) }
+        return candidates.filter {
+            AIAdviceWidgetSupport.isCurrentBucket($0.generatedAt, now: now,
+                                                  reducedFrequency: reducedFrequency)
+        }
             .max(by: { generatedAt($0) < generatedAt($1) })
     }
 
@@ -156,6 +193,13 @@ struct AdviceWidgetProvider: TimelineProvider {
         let delta = 30 - (minute % 30)
         return calendar.date(byAdding: .minute, value: delta == 0 ? 30 : delta, to: now)
             ?? now.addingTimeInterval(30 * 60)
+    }
+
+    /// 「降低 AI 调用次数」下，当前建议距离下一次允许更新还有多久。
+    private func reducedRefreshDate(after now: Date, content: AIAdviceContent) -> Date {
+        let due = generatedAt(content)
+            .addingTimeInterval(AIAdviceWidgetSupport.reducedFrequencyInterval)
+        return due > now ? due : nextBucket(after: now)
     }
 
     private func requestAdvice(input: AIWidgetAdviceInput,

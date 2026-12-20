@@ -56,6 +56,10 @@ enum AIAdviceCache {
     static let widgetAdviceInputURL = URL(fileURLWithPath: realHome)
         .appendingPathComponent("Library/Application Support/自动化指令/widget_advice_input.json")
 
+    /// 主 App 写给桌面小组件的 AI 开关、降频和每日限额状态。
+    static let widgetAIControlURL = URL(fileURLWithPath: realHome)
+        .appendingPathComponent("Library/Application Support/自动化指令/widget_ai_control.json")
+
     /// 小组件独立生成建议时读取的 API key。文件只允许当前用户读写（0600），
     /// 位于小组件沙盒已有的只读例外目录内；不会写入文稿目录。
     static let widgetKeyURL = URL(fileURLWithPath: realHome)
@@ -91,6 +95,18 @@ enum AIAdviceCache {
     static func loadWidgetAdviceInput() -> AIWidgetAdviceInput? {
         guard let data = try? Data(contentsOf: widgetAdviceInputURL) else { return nil }
         return try? JSONDecoder().decode(AIWidgetAdviceInput.self, from: data)
+    }
+
+    static func loadWidgetAIControl() -> AIWidgetAIControl? {
+        guard let data = try? Data(contentsOf: widgetAIControlURL) else { return nil }
+        return try? JSONDecoder().decode(AIWidgetAIControl.self, from: data)
+    }
+
+    @discardableResult
+    static func writeWidgetAIControl(_ control: AIWidgetAIControl) -> Bool {
+        if loadWidgetAIControl() == control { return false }
+        guard let data = try? JSONEncoder().encode(control) else { return false }
+        return writeSharedFile(data, to: widgetAIControlURL)
     }
 
     @discardableResult

@@ -368,9 +368,11 @@ struct ScheduleReportContent: View {
                     }
                 default:
                     // 概述：AI 的具体行动建议 → 原来的概览「接下来」 → 截止事项倒计时。
-                    SuggestionCard(suggestions: model.adviceContent?.suggestions ?? [],
-                                   loading: model.adviceLoading,
-                                   error: model.adviceError)
+                    if !model.aiDisabled {
+                        SuggestionCard(suggestions: model.adviceContent?.suggestions ?? [],
+                                       loading: model.adviceLoading,
+                                       error: model.adviceError)
+                    }
                     if !nextUpEntries.isEmpty {
                         NextUpCard(entries: nextUpEntries)
                     }

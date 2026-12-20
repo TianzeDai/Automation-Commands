@@ -23,9 +23,20 @@ struct AIWidgetAdviceInput: Codable {
     var symbolNames: [String]
 }
 
+/// 主 App 写给桌面小组件的 AI 控制快照。小组件是独立进程，主 App
+/// 退出后它也要遵守「启用 AI 调用」「降低 AI 调用次数」和每日用量上限。
+struct AIWidgetAIControl: Codable, Equatable {
+    var version: Int
+    var enabled: Bool
+    var reducedFrequency: Bool
+    var dailyLimitReached: Bool
+}
+
 enum AIAdviceWidgetSupport {
     static let currentVersion = 1
     static let separator = "\u{1f}"
+    /// 「降低 AI 调用次数」开启后的建议更新间隔。
+    static let reducedFrequencyInterval: TimeInterval = 3 * 60 * 60
 
     private static let iso: DateFormatter = make("yyyy-MM-dd'T'HH:mm:ss", locale: "en_US_POSIX")
     private static let spaceSeconds: DateFormatter = make("yyyy-MM-dd HH:mm:ss", locale: "en_US_POSIX")
@@ -62,17 +73,28 @@ enum AIAdviceWidgetSupport {
         iso.string(from: date)
     }
 
-    static func timeBucket(_ date: Date) -> String {
+    static func timeBucket(_ date: Date, reducedFrequency: Bool = false) -> String {
         let components = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute],
                                                          from: date)
+        if reducedFrequency {
+            // 3 小时一个桶：按本地时间把小时归到 00 / 03 / 06 … 的整点。
+            let hour = ((components.hour ?? 0) / 3) * 3
+            return String(format: "%04d-%02d-%02d %02d:00",
+                          components.year ?? 0, components.month ?? 0, components.day ?? 0,
+                          hour)
+        }
         let minute = ((components.minute ?? 0) / 30) * 30
         return String(format: "%04d-%02d-%02d %02d:%02d",
                       components.year ?? 0, components.month ?? 0, components.day ?? 0,
                       components.hour ?? 0, minute)
     }
 
-    static func isCurrentBucket(_ generatedAt: String?, now: Date = Date()) -> Bool {
+    static func isCurrentBucket(_ generatedAt: String?, now: Date = Date(),
+                                reducedFrequency: Bool = false) -> Bool {
         guard let generatedAt, let date = parseDate(generatedAt) else { return false }
+        if reducedFrequency {
+            return now.timeIntervalSince(date) < reducedFrequencyInterval
+        }
         return timeBucket(date) == timeBucket(now)
     }
 
@@ -100,12 +122,14 @@ enum AIAdviceWidgetSupport {
         }
     }
 
-    /// 与主 App 的 adviceSignature 保持一致：窗口 + 30 分钟分桶 + 日程条目。
+    /// 与主 App 的 adviceSignature 保持一致：窗口 + 时间分桶 + 日程条目
+    /// （普通模式 30 分钟一桶，降低 AI 调用次数时 3 小时一桶）。
     static func adviceSignature(for input: AIWidgetAdviceInput,
-                                now: Date = Date()) -> String {
+                                now: Date = Date(),
+                                reducedFrequency: Bool = false) -> String {
         let window = adviceWindow(now: now)
         let entries = candidateEntries(from: input, now: now)
-        var lines = ["\(windowDay.string(from: window.start))|\(windowDay.string(from: window.end))|\(timeBucket(now))"]
+        var lines = ["\(windowDay.string(from: window.start))|\(windowDay.string(from: window.end))|\(timeBucket(now, reducedFrequency: reducedFrequency))"]
         lines.append(contentsOf: entries.map { entry in
             [entry.scheduleKey, entry.title, entry.start, entry.end,
              entry.calendar, entry.location,

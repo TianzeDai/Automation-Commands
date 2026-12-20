@@ -171,7 +171,7 @@ struct RootView: View {
                 ToolbarSpacer(.flexible)
                 ToolbarItem(placement: .primaryAction) {
                     Button {
-                        model.refreshScheduleBoard()
+                        model.manualRefreshScheduleBoard()
                     } label: {
                         Label("刷新日程看板", systemImage: "arrow.clockwise")
                             .labelStyle(.iconOnly)
