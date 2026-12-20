@@ -372,6 +372,7 @@ struct AutomationSettingsPane: View {
                 ))
                 .labelsHidden()
                 .toggleStyle(.switch)
+                .disabled(model.aiDisabled)
             }
             SettingsDivider()
             TextField("开学第一周周一", text: $model.courseImportWeekStart, prompt: Text("2026-08-31"))

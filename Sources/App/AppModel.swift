@@ -91,6 +91,7 @@ final class AppModel: ObservableObject {
         didSet {
             save(aiDisabled, "native_aiDisabled")
             if aiDisabled, scheduleAIAnalysis { scheduleAIAnalysis = false }
+            if aiDisabled, courseImportUseAI { courseImportUseAI = false }
             syncWidgetAIControl()
         }
     }
@@ -605,6 +606,7 @@ final class AppModel: ObservableObject {
         if defaults.object(forKey: "native_courseImportUseAI") != nil {
             courseImportUseAI = defaults.bool(forKey: "native_courseImportUseAI")
         }
+        if aiDisabled && courseImportUseAI { courseImportUseAI = false }
         courseImportWeekStart = defaults.string(forKey: "native_courseImportWeekStart") ?? ""
         courseImportExamURL = defaults.string(forKey: "native_courseImportExamURL") ?? ""
         courseImportLastWeek = defaults.string(forKey: "native_courseImportLastWeek") ?? ""
@@ -4417,7 +4419,12 @@ final class AppModel: ObservableObject {
     }
 
     /// 打开「AI 识别网页」前先确认密钥；没配就弹「去配置」并保持关闭。
+    /// 「启用 AI 调用」关闭时强制锁灰，不能开启。
     func setCourseImportUseAI(_ enabled: Bool) {
+        guard !aiDisabled else {
+            if courseImportUseAI { courseImportUseAI = false }
+            return
+        }
         if enabled, !requireDeepSeekKey(for: String(localized: "AI 识别网页")) { return }
         courseImportUseAI = enabled
     }
